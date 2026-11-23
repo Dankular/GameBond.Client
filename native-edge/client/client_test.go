@@ -18,10 +18,21 @@ import (
 // loopbackServer is a minimal Go GB03 server: one socket, Receiver ticks.
 func loopbackServer(t *testing.T, ctx context.Context, key, session []byte, got func([]byte)) netip.AddrPort {
 	t.Helper()
+	return loopbackServerRole(t, ctx, key, session, got, nil)
+}
+
+// loopbackServerRole is loopbackServer advertising a gateway provisioning (nil: none).
+func loopbackServerRole(t *testing.T, ctx context.Context, key, session []byte, got func([]byte), prov *bond.GatewayProvisioning) netip.AddrPort {
+	t.Helper()
 	codec, _ := bond.NewCodec(key, session, "server")
 	r, err := bond.NewReceiver(codec, 1400)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if prov != nil {
+		if err := r.SetGatewayProvisioning(prov); err != nil {
+			t.Fatal(err)
+		}
 	}
 	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {

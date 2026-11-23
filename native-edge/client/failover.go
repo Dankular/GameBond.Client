@@ -585,11 +585,18 @@ func (c *Client) failoverTick(now time.Time) error {
 		if !cand.ready {
 			continue
 		}
-		if faster(cand, slow) {
+		if preferred(cand, slow) {
 			slow = cand
 		}
-		if now.Sub(cand.lastAuth) <= max(aliveWithin, adaptiveTimeout(cand.rtt, f.after)) && faster(cand, fast) {
+		if now.Sub(cand.lastAuth) <= max(aliveWithin, adaptiveTimeout(cand.rtt, f.after)) && preferred(cand, fast) {
 			fast = cand
+		}
+	}
+	if f.silent < f.fast {
+		// Also in flow-balance mode: "active" there still decides which exit's provisioning drives the L2 link.
+		if back := c.roleFailback(now); back != nil {
+			reason := fmt.Sprintf("%s is now the primary gateway and %s is passthrough", back.addr.Addr(), f.servers[f.active].Addr())
+			return c.promote(back, now, reason, false)
 		}
 	}
 	failReason := func(to *candidate) string {
@@ -613,6 +620,47 @@ func (c *Client) failoverTick(now time.Time) error {
 		}
 	}
 	return nil
+}
+
+// roleFailbackAfter is how long a role difference must hold before the client acts on it: the active
+// exit must have been active this long and the primary standby must have been ready this long, so a role
+// swap that is still propagating (both exits restarting) does not make the client chase it.
+var roleFailbackAfter = 5 * time.Second
+
+func isPrimaryGateway(p *bond.GatewayProvisioning) bool {
+	return p != nil && p.Mode == bond.GatewayPrimary
+}
+
+// preferred orders failover targets: an exit that advertises itself as the primary gateway (it owns DHCP and
+// NAT) beats one that does not, because moving to a passthrough exit leaves the host without Internet.
+// Among equals the usual latency/capacity order applies.
+func preferred(a, b *candidate) bool {
+	if b != nil && isPrimaryGateway(a.st.recv.GatewayProvisioning()) != isPrimaryGateway(b.st.recv.GatewayProvisioning()) {
+		return isPrimaryGateway(a.st.recv.GatewayProvisioning())
+	}
+	return faster(a, b)
+}
+
+// roleFailback returns the ready standby to move to when the active exit has become a passthrough while a
+// standby in the same topology is the primary gateway, or nil. This is the way back after the control plane
+// moves the primary role: the old primary returns as passthrough and the client follows the role.
+func (c *Client) roleFailback(now time.Time) *candidate {
+	f := &c.fo
+	active := c.receiver().GatewayProvisioning()
+	if active == nil || active.Mode != bond.GatewayPassthrough || now.Sub(f.activeSince) < roleFailbackAfter {
+		return nil
+	}
+	var best *candidate
+	for _, cand := range f.standby.cands {
+		p := cand.st.recv.GatewayProvisioning()
+		if !cand.ready || !isPrimaryGateway(p) || p.TopologyID != active.TopologyID || now.Sub(cand.readyAt) < roleFailbackAfter {
+			continue
+		}
+		if faster(cand, best) {
+			best = cand
+		}
+	}
+	return best
 }
 
 // sampleActiveRTT keeps the smoothed RTT of the active exit.
