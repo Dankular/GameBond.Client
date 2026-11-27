@@ -31,6 +31,46 @@ const (
 	MaxRemotes            = 128
 )
 
+// FilterMode is the NAT's inbound filtering behaviour in the terms of RFC 4787 section 5.
+type FilterMode int
+
+const (
+	// FilterAddressPort accepts inbound packets only from an address and port this mapping has sent to
+	// (address-and-port-dependent filtering, a port-restricted cone). The default, and the original behaviour.
+	FilterAddressPort FilterMode = iota
+	// FilterAddress accepts any port of an address this mapping has sent to (address-dependent filtering,
+	// a restricted cone).
+	FilterAddress
+	// FilterEndpointIndependent accepts inbound packets from anyone once the mapping exists (a full cone).
+	// This is what peer-to-peer games want (RFC 4787 REQ-8 recommends it where applications need it), at
+	// the cost of exposing a mapped port to any host that can guess it.
+	FilterEndpointIndependent
+)
+
+// SetFilter chooses the inbound filtering behaviour for every mapping.
+func (n *Nat) SetFilter(m FilterMode) {
+	n.mu.Lock()
+	n.filter = m
+	n.mu.Unlock()
+}
+
+// admits reports whether the filtering mode lets a packet from r reach mapping e.
+func (n *Nat) admits(e *entry, r remote) bool {
+	switch n.filter {
+	case FilterEndpointIndependent:
+		return true
+	case FilterAddress:
+		for k := range e.remotes {
+			if k.ip == r.ip {
+				return true
+			}
+		}
+		return false
+	}
+	_, ok := e.remotes[r]
+	return ok
+}
+
 type fwdKey struct {
 	proto byte
 	ip    [4]byte
@@ -93,6 +133,7 @@ type Nat struct {
 	rev       map[revKey]*entry
 	order     *list.List // entries, oldest at the front
 	nextSweep time.Time
+	filter    FilterMode
 	c         Counters
 }
 
@@ -350,7 +391,7 @@ func (n *Nat) Inbound(packet []byte) []byte {
 		n.c.NoMapping++
 		return nil
 	}
-	if _, ok := e.remotes[r]; !ok {
+	if !n.admits(e, r) {
 		n.c.Filtered++
 		return nil
 	}
@@ -432,7 +473,7 @@ func (n *Nat) inboundError(data []byte, ihl int, now time.Time) []byte {
 	var q remote
 	copy(q.ip[:], data[inner+16:inner+20])
 	q.port = binary.BigEndian.Uint16(data[inner+innerIHL+2:])
-	if _, ok := e.remotes[q]; !ok {
+	if !n.admits(e, q) {
 		n.c.Filtered++
 		return nil
 	}

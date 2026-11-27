@@ -33,6 +33,9 @@ type Settings struct {
 	RateMbps     float64
 	BeatMS       int
 	GamebondDSCP []int
+	// NATFilter is the inbound NAT filtering mode: "" or "address_port" (default, strictest),
+	// "address", or "endpoint_independent" (opens mapped ports to any host).
+	NATFilter string
 }
 
 // ServerHost and ServerPort are the typed view of Server.
@@ -189,7 +192,7 @@ func LoadServerMode(config map[string]any) (string, *Settings, error) {
 	}
 	for k := range raw {
 		switch k {
-		case "server", "key_file", "admin", "tunnel_ip", "rate_mbps", "beat_ms", "gamebond_dscp":
+		case "server", "key_file", "admin", "tunnel_ip", "rate_mbps", "beat_ms", "gamebond_dscp", "nat_filtering":
 		default:
 			return "", nil, errors.New("omr needs server and exactly one of key_file or admin")
 		}
@@ -252,6 +255,13 @@ func LoadServerMode(config map[string]any) (string, *Settings, error) {
 			return "", nil, errors.New("omr.beat_ms must be 10..1000")
 		}
 		s.BeatMS = int(bi)
+	}
+	if f, ok := raw["nat_filtering"]; ok {
+		v, ok := f.(string)
+		if !ok || (v != "address_port" && v != "address" && v != "endpoint_independent") {
+			return "", nil, errors.New("omr.nat_filtering must be address_port, address or endpoint_independent")
+		}
+		s.NATFilter = v
 	}
 	if d, ok := raw["gamebond_dscp"]; ok {
 		list, ok := d.([]any)

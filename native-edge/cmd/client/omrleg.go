@@ -219,6 +219,12 @@ func (l *omrLeg) bringUp() error {
 		mc.Close()
 		return err
 	}
+	switch l.settings.NATFilter {
+	case "address":
+		n.SetFilter(nat.FilterAddress)
+	case "endpoint_independent":
+		n.SetFilter(nat.FilterEndpointIndependent)
+	}
 	rt := router.New(l.up, &omrAdapter{mc}, n, l.settings.GamebondDSCP, 0, 0)
 	go func() {
 		for p := range mc.Inbox() {
