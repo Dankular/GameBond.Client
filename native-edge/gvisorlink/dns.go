@@ -53,8 +53,11 @@ func (l *Link) startDNS(ctx context.Context) error {
 }
 
 func (l *Link) serveDNS(ctx context.Context, ep tcpip.Endpoint, ready <-chan struct{}) {
+	var message bytes.Buffer
+	reply := make([]byte, 0, 1500) // local answers are built here, without allocating
+	reader := bytes.NewReader(nil)
 	for ctx.Err() == nil {
-		var message bytes.Buffer
+		message.Reset()
 		result, err := ep.Read(&message, tcpip.ReadOptions{NeedRemoteAddr: true})
 		if err != nil {
 			if _, blocked := err.(*tcpip.ErrWouldBlock); !blocked {
@@ -67,14 +70,28 @@ func (l *Link) serveDNS(ctx context.Context, ep tcpip.Endpoint, ready <-chan str
 			}
 			continue
 		}
-		query := append([]byte(nil), message.Bytes()...)
-		if len(query) < 12 {
+		if message.Len() < 12 {
 			continue
 		}
+		// The table is swapped atomically by the gateway-config DNS applier (dnsapplier.go): records and
+		// hostnames it owns are answered here, everything else is forwarded as before.
+		table := l.dns.table.Load()
+		if table != nil {
+			if answer, ok := table.answer(message.Bytes(), l.dns.leaseMap(), time.Now(), reply[:0]); ok {
+				l.dns.local.Add(1)
+				to := tcpip.FullAddress{NIC: lanNIC, Addr: result.RemoteAddr.Addr, Port: result.RemoteAddr.Port}
+				reader.Reset(answer)
+				_, _ = ep.Write(reader, tcpip.WriteOptions{To: &to})
+				continue
+			}
+		}
+		l.dns.forwarded.Add(1)
+		query := append([]byte(nil), message.Bytes()...)
 		to := &tcpip.FullAddress{NIC: lanNIC, Addr: result.RemoteAddr.Addr, Port: result.RemoteAddr.Port}
-		l.mu.Lock()
-		upstream := append([]netip.Addr(nil), l.dnsUpstream...)
-		l.mu.Unlock()
+		var upstream []netip.Addr
+		if table != nil {
+			upstream = table.upstreams // immutable, shared
+		}
 		go func() {
 			if reply := forwardDNS(ctx, query, upstream); reply != nil {
 				_, _ = ep.Write(bytes.NewReader(reply), tcpip.WriteOptions{To: to})
@@ -146,6 +163,7 @@ func arpForClient(frame []byte, client netip.Addr) bool {
 
 func (l *Link) injectLAN(frame []byte) {
 	pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(append([]byte(nil), frame...))})
+	l.eth.noteFrame(lanNIC, false, frame)
 	l.lan.InjectInbound(0, pkt)
 	pkt.DecRef()
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"gamebond.local/nativeedge/lan"
+	"gamebond.local/nativeedge/segstate"
 	"github.com/Dankular/GameBond.Core/bond"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/link/channel"
@@ -29,11 +30,31 @@ import (
 // The exit normally supplies the hosts and DNS in its provisioning (client_hosts, client_dns), so
 // an empty DHCPConfig is valid: it serves only what the exit delegates. Reservations here are a
 // local override that applies when the exit delegates nothing.
+//
+// A device that is not reserved gets a dynamic lease from the pool (RangeStart-RangeEnd; by default
+// host numbers 100-249 of the provisioned subnet). An exhausted pool answers DHCPNAK, never nothing.
 type DHCPConfig struct {
 	Reservations []lan.Reservation
 	DNS          []netip.Addr
-	LeaseSeconds int
+	LeaseSeconds int // default 86400
+	// RangeStart and RangeEnd bound the dynamic pool; both zero selects the default range.
+	RangeStart, RangeEnd netip.Addr
+	// LeaseFile persists dynamic leases across restarts (empty keeps them in memory).
+	LeaseFile string
+	// Counters receives the unanswered-frame and DHCP message counts (created when nil).
+	Counters *lan.LocalCounters
+	// State, when set, is kept current with the provisioned config and every lease.
+	State *segstate.Store
+	// Logf receives DHCP and unanswered-frame log lines.
+	Logf func(format string, args ...any)
+
+	leases *lan.PoolLeaseTable
+	// onLease and onRelease are set by the Link: the local DNS answers the hostnames of the leases.
+	onLease   func(lease lan.PoolLease, reserved bool)
+	onRelease func(mac [6]byte, ip netip.Addr)
 }
+
+const defaultLeaseSeconds = 86400
 
 // Validate checks the settings that do not depend on the provisioned subnet.
 func (c DHCPConfig) Validate() error {
@@ -55,7 +76,65 @@ func (c DHCPConfig) Validate() error {
 	if c.LeaseSeconds < 0 || c.LeaseSeconds > 7*24*3600 {
 		return errors.New("gvisorlink: DHCP lease_seconds out of range")
 	}
+	if c.RangeStart.IsValid() != c.RangeEnd.IsValid() {
+		return errors.New("gvisorlink: DHCP range_start and range_end must be set together")
+	}
+	if c.RangeStart.IsValid() && (!c.RangeStart.Is4() || !c.RangeEnd.Is4() || c.RangeEnd.Less(c.RangeStart)) {
+		return errors.New("gvisorlink: DHCP range must be IPv4 with range_start <= range_end")
+	}
 	return nil
+}
+
+// dynamicRange is the pool for unreserved devices. Without a configured range it is host numbers
+// 100-249 of the subnet; a subnet too small for that has no pool (start > end), so every unreserved
+// device is refused with a NAK rather than ignored.
+func dynamicRange(c *DHCPConfig, subnet netip.Prefix, exit, client netip.Addr) (start, end netip.Addr, err error) {
+	if c.RangeStart.IsValid() {
+		start, end = c.RangeStart, c.RangeEnd
+		if !subnet.Contains(start) || !subnet.Contains(end) {
+			return start, end, fmt.Errorf("gvisorlink: DHCP range %s-%s is outside the provisioned subnet %s", start, end, subnet)
+		}
+		if (!exit.Less(start) && !end.Less(exit)) || (!client.Less(start) && !end.Less(client)) {
+			return start, end, fmt.Errorf("gvisorlink: DHCP range %s-%s contains the gateway or client address", start, end)
+		}
+		return start, end, nil
+	}
+	base := subnet.Addr().As4()
+	n := binary.BigEndian.Uint32(base[:])
+	at := func(host uint32) netip.Addr {
+		var a [4]byte
+		binary.BigEndian.PutUint32(a[:], n+host)
+		return netip.AddrFrom4(a)
+	}
+	start, end = at(100), at(249)
+	if subnet.Contains(start) && subnet.Contains(end) {
+		return start, end, nil
+	}
+	return subnet.Addr().Next(), subnet.Addr(), nil
+}
+
+// rangePrefixes covers [start, end] with CIDR blocks (for the routes that send DNS replies to the
+// dynamic devices out of the virtual LAN NIC).
+func rangePrefixes(start, end netip.Addr) []netip.Prefix {
+	var out []netip.Prefix
+	if !start.IsValid() || end.Less(start) {
+		return nil
+	}
+	a, b := start.As4(), end.As4()
+	lo, hi := uint64(binary.BigEndian.Uint32(a[:])), uint64(binary.BigEndian.Uint32(b[:]))
+	for lo <= hi {
+		size := uint64(1)
+		bits := 32
+		for lo%(size*2) == 0 && lo+size*2-1 <= hi && bits > 0 {
+			size *= 2
+			bits--
+		}
+		var addr [4]byte
+		binary.BigEndian.PutUint32(addr[:], uint32(lo))
+		out = append(out, netip.PrefixFrom(netip.AddrFrom4(addr), bits))
+		lo += size
+	}
+	return out
 }
 
 // buildDHCP creates the server for the current provisioning. The exit address is the router
@@ -64,18 +143,86 @@ func (c DHCPConfig) Validate() error {
 // The lease names the client itself as the DNS server (the link answers it, see dns.go); the
 // configured or provisioned servers become the upstream resolvers it forwards to. The hosts are the
 // reserved device addresses, which need a route out of the virtual LAN NIC.
-func buildDHCP(c *DHCPConfig, p *bond.GatewayProvisioning, client netip.Prefix, exit netip.Addr) (server *lan.DHCPServer, upstream, hosts []netip.Addr, err error) {
+//
+// Precedence, per setting (highest first): gateway-config (ov, see dhcpapplier.go) over the exit's
+// provisioning over the static l2_bridge.dhcp configuration over the built-in default. A gateway-config
+// reservation list replaces the provisioned or static one as a whole.
+func buildDHCP(c *DHCPConfig, p *bond.GatewayProvisioning, client netip.Prefix, exit netip.Addr, ov *dhcpOverride) (server *lan.DHCPServer, upstream []netip.Addr, hosts []netip.Prefix, err error) {
 	if c == nil {
 		return nil, nil, nil, nil
 	}
-	reservations, dns := c.Reservations, c.DNS
+	reservations, dns, err := baseReservations(c, p)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if ov != nil && ov.hasReservations {
+		reservations = ov.reservations
+	}
+	if len(reservations) == 0 {
+		return nil, nil, nil, nil // nothing delegated: the exit's own DHCP keeps answering
+	}
+	subnet := client.Masked()
+	for _, r := range reservations {
+		if !subnet.Contains(r.IP) || r.IP == exit || r.IP == client.Addr() || r.IP == subnet.Addr() {
+			return nil, nil, nil, fmt.Errorf("gvisorlink: DHCP reservation %s is not a usable host address in %s", r.IP, subnet)
+		}
+	}
+	rc := *c
+	if ov != nil && ov.start.IsValid() {
+		rc.RangeStart, rc.RangeEnd = ov.start, ov.end
+	}
+	start, end, err := dynamicRange(&rc, subnet, exit, client.Addr())
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	lease := c.LeaseSeconds
+	if ov != nil && ov.lease > 0 {
+		lease = ov.lease
+	}
+	if lease == 0 {
+		lease = defaultLeaseSeconds
+	}
+	network := lan.NetworkConfig{Name: "bond-lan", Prefix: netip.PrefixFrom(exit, client.Bits()), ServerID: client.Addr(), MTU: int(p.Link.MTU),
+		DHCP: &lan.DHCPPoolConfig{Start: start, End: end, LeaseSeconds: lease, DNS: []netip.Addr{client.Addr()}, Reservations: reservations}}
+	server, err = lan.NewDHCPServer(network, [6]byte(lanMACBytes), c.leases, time.Now)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	hosts = dhcpHosts(reservations, start, end)
+	server.SetNAKOnExhaustion(true)
+	obs := lan.DHCPObserver{Logf: c.Logf}
+	st := c.State
+	obs.Lease = func(l lan.PoolLease, reserved bool) {
+		if st != nil {
+			st.Lease(net.HardwareAddr(l.MAC[:]).String(), l.IP.String(), l.Hostname, l.Expires, reserved)
+		}
+		if c.onLease != nil {
+			c.onLease(l, reserved)
+		}
+	}
+	obs.Release = func(mac [6]byte, ip netip.Addr) {
+		if st != nil {
+			st.Release(net.HardwareAddr(mac[:]).String())
+		}
+		if c.onRelease != nil {
+			c.onRelease(mac, ip)
+		}
+	}
+	server.SetObserver(obs)
+	return server, dns, hosts, nil
+}
+
+// baseReservations are the reservations and DNS servers before gateway-config: the exit's
+// provisioning when it delegates hosts, else the static configuration.
+func baseReservations(c *DHCPConfig, p *bond.GatewayProvisioning) (reservations []lan.Reservation, dns []netip.Addr, err error) {
+	reservations, dns = c.Reservations, c.DNS
 	if len(p.ClientHosts) > 0 { // the exit is the source of truth
 		reservations = make([]lan.Reservation, 0, len(p.ClientHosts))
 		for _, h := range p.ClientHosts {
 			mac, err := net.ParseMAC(h.MAC)
 			ip, ipErr := netip.ParseAddr(h.IP)
 			if err != nil || len(mac) != 6 || ipErr != nil {
-				return nil, nil, nil, fmt.Errorf("gvisorlink: provisioned DHCP host %q is malformed", h.Name)
+				return nil, nil, fmt.Errorf("gvisorlink: provisioned DHCP host %q is malformed", h.Name)
 			}
 			reservations = append(reservations, lan.Reservation{MAC: [6]byte(mac), IP: ip, Name: h.Name})
 		}
@@ -83,39 +230,68 @@ func buildDHCP(c *DHCPConfig, p *bond.GatewayProvisioning, client netip.Prefix, 
 			for _, d := range p.ClientDNS {
 				a, err := netip.ParseAddr(d)
 				if err != nil {
-					return nil, nil, nil, fmt.Errorf("gvisorlink: provisioned DNS server %q is malformed", d)
+					return nil, nil, fmt.Errorf("gvisorlink: provisioned DNS server %q is malformed", d)
 				}
 				dns = append(dns, a)
 			}
 		}
 	}
-	if len(reservations) == 0 {
-		return nil, nil, nil, nil // nothing delegated: the exit's own DHCP keeps answering
-	}
-	subnet := client.Masked()
-	var start, end netip.Addr
+	return reservations, dns, nil
+}
+
+// dhcpHosts are the prefixes routed out of the virtual LAN NIC: every reserved device and the pool.
+func dhcpHosts(reservations []lan.Reservation, start, end netip.Addr) []netip.Prefix {
+	var hosts []netip.Prefix
 	for _, r := range reservations {
-		if !subnet.Contains(r.IP) || r.IP == exit || r.IP == client.Addr() || r.IP == subnet.Addr() {
-			return nil, nil, nil, fmt.Errorf("gvisorlink: DHCP reservation %s is not a usable host address in %s", r.IP, subnet)
-		}
-		if !start.IsValid() || r.IP.Less(start) {
-			start = r.IP
-		}
-		if !end.IsValid() || end.Less(r.IP) {
-			end = r.IP
-		}
+		hosts = append(hosts, netip.PrefixFrom(r.IP, 32))
 	}
-	lease := c.LeaseSeconds
-	if lease == 0 {
-		lease = 3600
+	return append(hosts, rangePrefixes(start, end)...)
+}
+
+// dhcpMessageType reads option 53 of a DHCP message (0 when absent or malformed).
+func dhcpMessageType(msg []byte) byte {
+	if len(msg) < 241 {
+		return 0
 	}
-	network := lan.NetworkConfig{Name: "bond-lan", Prefix: netip.PrefixFrom(exit, client.Bits()), ServerID: client.Addr(), MTU: int(p.Link.MTU),
-		DHCP: &lan.DHCPPoolConfig{Start: start, End: end, LeaseSeconds: lease, DNS: []netip.Addr{client.Addr()}, Reservations: reservations}}
-	server, err = lan.NewDHCPServer(network, [6]byte(lanMACBytes), nil, time.Now)
-	for _, r := range reservations {
-		hosts = append(hosts, r.IP)
+	for i := 240; i < len(msg); {
+		switch msg[i] {
+		case 255:
+			return 0
+		case 0:
+			i++
+			continue
+		}
+		if i+1 >= len(msg) || i+2+int(msg[i+1]) > len(msg) {
+			return 0
+		}
+		if msg[i] == 53 && msg[i+1] == 1 {
+			return msg[i+2]
+		}
+		i += 2 + int(msg[i+1])
 	}
-	return server, dns, hosts, err
+	return 0
+}
+
+func dhcpKindName(t byte) string {
+	switch t {
+	case 1:
+		return "discover"
+	case 2:
+		return "offer"
+	case 3:
+		return "request"
+	case 5:
+		return "ack"
+	case 6:
+		return "nak"
+	case 4:
+		return "decline"
+	case 7:
+		return "release"
+	case 8:
+		return "inform"
+	}
+	return "other"
 }
 
 // startDHCP creates the virtual LAN NIC and the UDP port 67 endpoint on the link's gVisor stack.
@@ -193,14 +369,30 @@ func (l *Link) serveDHCP(ctx context.Context, ep tcpip.Endpoint, ready <-chan st
 		server := l.dhcp
 		l.mu.Unlock()
 		request := message.Bytes()
-		if server == nil || len(request) < 240 {
+		var chaddr [6]byte
+		if len(request) >= 34 {
+			copy(chaddr[:], request[28:34]) // HandleLANFrame already proved it equals the Ethernet source
+		}
+		if server == nil {
+			l.counters.Unanswered("dhcp_no_server", chaddr)
 			continue
 		}
-		var chaddr [6]byte
-		copy(chaddr[:], request[28:34]) // HandleLANFrame already proved it equals the Ethernet source
+		if len(request) < 240 {
+			l.counters.Unanswered("dhcp_short_message", chaddr)
+			continue
+		}
+		l.counters.DHCPFor(dhcpKindName(dhcpMessageType(request)), chaddr)
 		source := netip.AddrFrom4(result.RemoteAddr.Addr.As4())
-		if reply, _ := server.HandleMessage(chaddr, source, request); reply != nil {
-			_, _ = ep.Write(bytes.NewReader(reply), tcpip.WriteOptions{To: to})
+		reply, _, reason := server.HandleMessageReason(chaddr, source, request)
+		if reply == nil {
+			if reason != "" {
+				l.counters.Unanswered(reason, chaddr)
+			}
+			continue
+		}
+		l.counters.DHCPFor(dhcpKindName(dhcpMessageType(reply)), chaddr)
+		if _, err := ep.Write(bytes.NewReader(reply), tcpip.WriteOptions{To: to}); err != nil {
+			l.counters.Unanswered("dhcp_reply_write_failed", chaddr)
 		}
 	}
 }
@@ -216,6 +408,7 @@ func (l *Link) pumpLAN(ctx context.Context) {
 		frame := append([]byte(nil), view.AsSlice()...)
 		view.Release()
 		pkt.DecRef()
+		l.eth.noteFrame(lanNIC, true, frame)
 		l.lanWrite(frame)
 	}
 }
@@ -249,6 +442,9 @@ func (l *Link) HandleLANFrame(frame []byte) ([]byte, bool) {
 		return nil, false
 	}
 	if !bytes.Equal(udpHeader[8+28:8+34], frame[6:12]) {
+		var src [6]byte
+		copy(src[:], frame[6:12])
+		l.counters.Unanswered("dhcp_chaddr_spoof", src)
 		return nil, true // chaddr must equal the Ethernet source: drop a spoofed request
 	}
 	l.injectLAN(frame)

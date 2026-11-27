@@ -162,7 +162,7 @@ func main() {
 			time.Sleep(time.Second)
 		}
 	}()
-	server, url, err := dashboard.Start(dashboard.Options{StatusPath: abs(*statusPath), ConfigPath: abs(*configPath), RootPath: absRoot, AssetsPath: abs(*assetsPath), Snapshot: sample, Control: control, Hardware: hardware, Log: logLines, Journal: journal})
+	server, url, err := dashboard.Start(dashboard.Options{StatusPath: abs(*statusPath), ConfigPath: abs(*configPath), RootPath: absRoot, AssetsPath: abs(*assetsPath), Stack: dashboard.NewFileStack(filepath.Join(filepath.Dir(abs(*statusPath)), "stack-view.json")), Snapshot: sample, Control: control, Hardware: hardware, Log: logLines, Journal: journal})
 	if err != nil {
 		fail(err)
 	}

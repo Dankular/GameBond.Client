@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"net/url"
 	"sync/atomic"
 	"time"
 
 	"gamebond.local/nativeedge/gvisorlink"
 	"gamebond.local/nativeedge/lan"
+	"gamebond.local/nativeedge/segstate"
 	"github.com/Dankular/GameBond.Core/bond"
 )
 
@@ -34,13 +36,28 @@ type l2BridgeConfig struct {
 	// DHCP makes the client's gVisor link answer DHCP for the bridged device (fixed reservations
 	// only) instead of the exit. Omit it to leave DHCP to the exit.
 	DHCP *l2DHCPConfig `json:"dhcp,omitempty"`
+	// SegmentID names the segment in the declared segment-state document (default "home-lan").
+	SegmentID string `json:"segment_id,omitempty"`
+	// SegmentStatePush, when it has a url, PUTs the segment-state document to a control plane. Off by default.
+	SegmentStatePush *l2SegmentPush `json:"segment_state_push,omitempty"`
+}
+
+// l2SegmentPush is the "l2_bridge.segment_state_push" section.
+type l2SegmentPush struct {
+	URL             string `json:"url"`
+	TokenFile       string `json:"token_file,omitempty"`
+	IntervalSeconds int    `json:"interval_seconds,omitempty"` // default 60
 }
 
 // l2DHCPConfig is the "l2_bridge.dhcp" section.
 type l2DHCPConfig struct {
 	Reservations []l2Reservation `json:"reservations"`
 	DNS          []string        `json:"dns,omitempty"`
-	LeaseSeconds int             `json:"lease_seconds,omitempty"`
+	LeaseSeconds int             `json:"lease_seconds,omitempty"` // default 86400
+	// RangeStart and RangeEnd are the dynamic pool for devices without a reservation (default:
+	// host numbers 100-249 of the provisioned subnet).
+	RangeStart string `json:"range_start,omitempty"`
+	RangeEnd   string `json:"range_end,omitempty"`
 }
 
 type l2Reservation struct {
@@ -79,8 +96,20 @@ func (c *l2BridgeConfig) gvisorDHCP() (*gvisorlink.DHCPConfig, error) {
 		}
 		out.DNS = append(out.DNS, a)
 	}
-	if len(out.Reservations) == 0 && len(out.DNS) == 0 {
-		return nil, errors.New("l2_bridge.dhcp needs a reservation or a dns server (omit the section to use the exit's delegation)")
+	if (c.DHCP.RangeStart == "") != (c.DHCP.RangeEnd == "") {
+		return nil, errors.New("l2_bridge.dhcp.range_start and range_end must be set together")
+	}
+	if c.DHCP.RangeStart != "" {
+		var err error
+		if out.RangeStart, err = netip.ParseAddr(c.DHCP.RangeStart); err != nil || !out.RangeStart.Is4() {
+			return nil, errors.New("l2_bridge.dhcp.range_start is not an IPv4 address")
+		}
+		if out.RangeEnd, err = netip.ParseAddr(c.DHCP.RangeEnd); err != nil || !out.RangeEnd.Is4() {
+			return nil, errors.New("l2_bridge.dhcp.range_end is not an IPv4 address")
+		}
+	}
+	if len(out.Reservations) == 0 && len(out.DNS) == 0 && !out.RangeStart.IsValid() {
+		return nil, errors.New("l2_bridge.dhcp needs a reservation, a dns server or a range (omit the section to use the exit's delegation)")
 	}
 	if err := out.Validate(); err != nil {
 		return nil, fmt.Errorf("l2_bridge.dhcp: %w", err)
@@ -140,6 +169,18 @@ func parseL2Bridge(raw json.RawMessage) (*l2BridgeConfig, error) {
 	if _, err := c.gvisorDHCP(); err != nil {
 		return nil, err
 	}
+	if c.SegmentID == "" {
+		c.SegmentID = "home-lan"
+	}
+	if p := c.SegmentStatePush; p != nil && p.URL != "" {
+		u, err := url.Parse(p.URL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return nil, errors.New("l2_bridge.segment_state_push.url must be an http(s) URL")
+		}
+		if p.IntervalSeconds < 0 || p.IntervalSeconds > 86400 {
+			return nil, errors.New("l2_bridge.segment_state_push.interval_seconds must be 0-86400")
+		}
+	}
 	return &c, nil
 }
 
@@ -153,7 +194,52 @@ var (
 	l2PromiscuousWhy atomic.Value  // string: why it is not
 	l2Orphans        atomic.Uint64 // L2 payloads that arrived while no bridge was up
 	l2LastError      atomic.Value  // string
+	l2SegState       atomic.Pointer[segstate.Store]
+	l2SegPusher      atomic.Pointer[segstate.Pusher]
 )
+
+// startSegmentState runs the segment-state store (debounced persistence), keeps its device table
+// in step with the bridge's learned MACs, and starts the optional pusher. Nothing here is on the
+// data path: the pusher has its own goroutine and only ever reads a snapshot.
+func startSegmentState(ctx context.Context, c *l2BridgeConfig, store *segstate.Store, logf func(string, ...any)) {
+	l2SegState.Store(store)
+	go store.Run(ctx)
+	go func() {
+		tick := time.NewTicker(5 * time.Second)
+		defer tick.Stop()
+		for {
+			if b := activeL2.Load(); b != nil {
+				for _, d := range b.Devices() {
+					store.Seen(d.MAC, c.Name)
+				}
+			}
+			store.Prune(24 * time.Hour)
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
+		}
+	}()
+	if p := c.SegmentStatePush; p != nil && p.URL != "" {
+		pusher := segstate.NewPusher(segstate.PushConfig{URL: p.URL, TokenFile: p.TokenFile, Interval: time.Duration(p.IntervalSeconds) * time.Second}, store, nil, logf)
+		l2SegPusher.Store(pusher)
+		go pusher.Run(ctx)
+	}
+}
+
+func segmentStatus() map[string]any {
+	store := l2SegState.Load()
+	if store == nil {
+		return nil
+	}
+	d := store.Snapshot()
+	m := map[string]any{"segment_id": d.SegmentID, "revision": d.Revision, "devices": len(d.Devices), "reservations": len(d.Reservations), "write_errors": store.WriteErrors()}
+	if p := l2SegPusher.Load(); p != nil {
+		m["push"] = p.Stats()
+	}
+	return m
+}
 
 // deliverL2 hands an L2 payload to the running bridge. It reports whether the payload was L2, so
 // the caller never passes a frame to the IP stack even when the adapter is down.
@@ -180,6 +266,9 @@ func l2Status() any {
 		st["up"], st["orphans"] = true, l2Orphans.Load()
 		st["devices"] = b.Devices()
 	}
+	if seg := segmentStatus(); seg != nil {
+		st["segment_state"] = seg
+	}
 	st["promiscuous"] = l2Promiscuous.Load()
 	if why, _ := l2PromiscuousWhy.Load().(string); why != "" {
 		st["promiscuous_error"] = why
@@ -204,7 +293,7 @@ func deafTapAfter(framesRead uint64) time.Duration {
 
 // startL2Bridge keeps the bridged adapter open: an unplugged or failing adapter is retried every
 // five seconds and never stops the tunnel.
-func startL2Bridge(ctx context.Context, c *l2BridgeConfig, classifier *bond.Classifier, submit func(bond.QueuedPacket) bool, local lan.LocalHandler, out func(map[string]any)) {
+func startL2Bridge(ctx context.Context, c *l2BridgeConfig, classifier *bond.Classifier, submit func(bond.QueuedPacket) bool, local lan.LocalHandler, counters *lan.LocalCounters, out func(map[string]any)) {
 	l2Configured.Store(true)
 	go holdPromiscuous(ctx, c.InterfaceID, out)
 	go func() {
@@ -215,6 +304,7 @@ func startL2Bridge(ctx context.Context, c *l2BridgeConfig, classifier *bond.Clas
 					TunnelVLAN: c.TunnelVLAN, LANVLAN: c.LANVLAN,
 					BroadcastPPS: c.BroadcastPPS, MulticastPPS: c.MulticastPPS, UnknownUnicastPPS: c.UnknownUnicastPPS}, io, classifier, submit)
 				b.SetLocalHandler(local)
+				b.SetLocalCounters(counters)
 				activeL2.Store(b)
 				l2LastError.Store("")
 				out(map[string]any{"status": "l2_bridge_up", "name": c.Name})

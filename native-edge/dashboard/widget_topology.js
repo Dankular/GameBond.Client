@@ -332,12 +332,23 @@ function renderNetworkMetrics() {
   if (!networks.length && !current?.l2_bridge) topoNetworkMetrics.append(element('p', 'No local L2 bridge or routed local networks are active.', { class: 'notice' }));
 }
 
+// lineFacts is the compact fourth row of a line node: caps, groups and copy flag, from status data.
+function lineFacts(p) {
+  const parts = [];
+  if (p?.cap_up_mbps || p?.cap_down_mbps) parts.push('cap ' + (p.cap_down_mbps || '-') + '/' + (p.cap_up_mbps || '-') + ' Mbps');
+  if (p?.groups?.length) parts.push('G' + p.groups.join(',G'));
+  if (p?.always_copy) parts.push('copy');
+  return parts.join(' \u00b7 ');
+}
+function lineTip(p) {
+  return (p?.role && p.role !== 'primary' ? 'Role: ' + p.role + '. ' : '') + (p?.note ? p.note + '. ' : '') + (p?.always_copy ? 'Always carries a copy. ' : '');
+}
 function overallHealth(paths) {
   if (!paths.length) return ['poor', 'The tunnel is not connected'];
   const down = paths.filter(p => !p.healthy);
   if (!down.length) return ['good', 'Everything is great!'];
   if (down.length === paths.length) return ['poor', 'All links are down'];
-  return ['fair', down.map(p => 'Link ' + (p.slot + 1)).join(', ') + (down.length > 1 ? ' are' : ' is') + ' down; running on the other line'];
+  return ['fair', down.map((p, i) => lineLabel(p, i)).join(', ') + (down.length > 1 ? ' are' : ' is') + ' down; running on the other line'];
 }
 
 // activePorts summarises what a routed device is talking on right now: the remote-side ports that carried
@@ -632,7 +643,7 @@ function renderTopology() {
   topoMap.replaceChildren();
   const exit = current?.exit, standbys = (exit?.servers || []).filter(x => !x.active);
   const l2 = l2All, l2Devices = bridgedDevices.slice(0, 6);
-  const rowGap = 72, rows = Math.max(paths.length, routed.length + others.length + (l2 ? 2 + l2Devices.length : 0), 2,
+  const rowGap = paths.length > 3 || paths.some(lineFacts) ? 84 : 72, rows = Math.max(paths.length, routed.length + others.length + (l2 ? 2 + l2Devices.length : 0), 2,
     standbys.length ? Math.ceil(2 + standbys.length * 1.6) : 0, l2 ? Math.ceil(2 + standbys.length * 1.6) + 1 : 0), height = 40 + rows * rowGap;
   topoMap.setAttribute('viewBox', '0 0 1060 ' + height);
   const midY = height / 2 - 24, serverX = 10, linkX = 215, pcX = 420, hubX = 625, devX = 850, w = 180, h = 46, dh = 62; // dh: routed-device nodes carry a third line (active ports)
@@ -654,12 +665,12 @@ function renderTopology() {
     const label = x.state === 'reachable' ? 'standby · ' + Math.round(x.handshake_ms) + ' ms' : x.state === 'unreachable' ? 'standby · no answer' : 'standby · not probed';
     topoMap.append(mapLine(serverX + w / 2, (i ? y - eg + eh : ey + eh), serverX + w / 2, y, true), liveNodeBox('exit:standby:' + x.address, serverX, y, w, eh, 'Standby ' + exitHostname(x.address), label, state, null, false, exitLines(x)));
   });
-  const linkY0 = midY + h / 2 - (paths.length - 1) * rowGap / 2 - h / 2;
+  const lh = paths.some(lineFacts) ? 76 : 62, linkY0 = midY + h / 2 - (paths.length - 1) * rowGap / 2 - lh / 2; // lh: line nodes carry a third line, the public address
   paths.forEach((p, i) => {
     const y = linkY0 + i * rowGap, r = linkRates.get(p.slot) || {};
     const fl = { down: r.rxBps || 0, up: r.txBps || 0 };
-    topoMap.append(mapLine(serverX + w, midY + h / 2, linkX, y + h / 2, false, null, fl), mapLine(linkX + w, y + h / 2, pcX, midY + h / 2, false, null, fl));
-    topoMap.append(liveNodeBox('path:' + p.slot, linkX, y, w, h, 'Link ' + (p.slot + 1) + (p.slot === 0 ? ' · Ethernet' : p.slot === 1 ? ' · Hotspot' : ''), '↓ ' + fmtBps(r.rxBps) + '  ↑ ' + fmtBps(r.txBps) + (p.rtt_ms != null ? '  ' + Math.round(p.rtt_ms) + ' ms' : ''), p.healthy ? 'good' : 'poor'));
+    topoMap.append(mapLine(serverX + w, midY + h / 2, linkX, y + lh / 2, false, null, fl), mapLine(linkX + w, y + lh / 2, pcX, midY + h / 2, false, null, fl));
+    topoMap.append(liveNodeBox('path:' + p.slot, linkX, y, w, lh, lineTitle(p, i), '↓ ' + fmtBps(r.rxBps) + '  ↑ ' + fmtBps(r.txBps) + (p.rtt_ms != null ? '  ' + Math.round(p.rtt_ms) + ' ms' : ''), p.healthy ? 'good' : 'poor', null, false, ['Public ' + (p.public_ip || (p.public_ip_error ? 'unknown' : 'checking…')), lineFacts(p)].filter(Boolean), lineTip(p) + (p.local_addr ? 'Local ' + p.local_addr + '. ' : '') + (p.public_ip ? 'This line reaches the internet as ' + p.public_ip : p.public_ip_error ? 'Public address lookup failed: ' + p.public_ip_error : 'Looking up the public address')));
   });
   // Devices sharing one physical adapter (an access point or switch on it) hang off one adapter node,
   // so the traffic through that adapter is visible as a whole. Other LAN devices attach to the PC.

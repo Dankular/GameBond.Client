@@ -21,3 +21,5 @@ deploy.env
 *.key
 *.pem
 *.pfx
+bin/
+native-edge/*.exe

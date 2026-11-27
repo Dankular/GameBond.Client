@@ -21,7 +21,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -31,6 +30,7 @@ import (
 	"gamebond.local/nativeedge/client"
 	"gamebond.local/nativeedge/errhist"
 	"gamebond.local/nativeedge/gvisorlink"
+	"gamebond.local/nativeedge/segstate"
 	"gamebond.local/nativeedge/hotspot"
 	"gamebond.local/nativeedge/lan"
 	"gamebond.local/nativeedge/linkpolicy"
@@ -39,6 +39,7 @@ import (
 	"gamebond.local/nativeedge/stackio"
 	"gamebond.local/nativeedge/status"
 	"gamebond.local/nativeedge/ttyrelay"
+	"gamebond.local/nativeedge/publicip"
 	"gamebond.local/nativeedge/uplink"
 	"github.com/Dankular/GameBond.Core/bond"
 )
@@ -76,6 +77,10 @@ type fileConfig struct {
 	PathMTU                bool                         `json:"path_mtu_discovery"`
 	InterfaceIndex         []int                        `json:"interface_indices"` // pin uplink i to this adapter index
 	InterfaceIDs           []string                     `json:"interface_ids"`     // stable adapter identities across reconnects
+	InterfaceNames         []string                     `json:"interface_names"`   // display name per line, by slot (status only)
+	GameplayGroups         []int                        `json:"gameplay_groups"`   // groups gameplay traffic rides (empty = by role)
+	BulkGroups             []int                        `json:"bulk_groups"`       // groups bulk traffic stripes over (empty = by role)
+	ParityGroups           []int                        `json:"parity_groups"`     // groups parity rides (empty = bulk, then roles)
 	AdaptiveQoS            json.RawMessage              `json:"adaptive_qos"`
 	ClientTunnelIP         string                       `json:"client_tunnel_ip"`
 	LANDevices             json.RawMessage              `json:"lan_devices"`
@@ -269,6 +274,7 @@ var proxifyreFlag = flag.Bool("proxifyre", false, "stage and start ProxiFyre (Wi
 var rootFlag = flag.String("root", ".", "project root (build/ and .runtime/ live here) for -proxifyre")
 var proxifyreSource = flag.String("proxifyre-source", `C:\Program Files\ProxiFyre`, "installed ProxiFyre directory copied into .runtime/userspace-proxy")
 var statusPath = flag.String("status", ".runtime/userspace-status.json", "status file for the control tooling (empty disables)")
+var stackViewPath = flag.String("stack-view", ".runtime/stack-view.json", "netstack and L2 snapshot the tray dashboard serves under /api/stack and /api/l2 (empty disables)")
 var superviseFlag = flag.Bool("supervise", false, "run under the launcher supervisor: the log relay (-tty) owner accepts stop AND restart, relaunching the tunnel in this process; --stopped/--once as in windows_launcher.py")
 var stoppedFlag = flag.Bool("stopped", false, "with -supervise: register the supervisor but wait for an authenticated restart before starting the tunnel")
 var onceFlag = flag.Bool("once", false, "with -supervise: exit after one run instead of retaining the restart supervisor")
@@ -556,7 +562,11 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 		return l2err
 	}
 	clientMTU := tunnelClientMTU(outerMTU, l2cfg)
-	clientCfg := client.Config{AutoBestExit: cfg.ExitAutoBest == nil || *cfg.ExitAutoBest, Backups: backups, ExitFlowBalance: cfg.ExitFlowBalance,
+	uplinkGroups, groupErr := buildUplinkGroups(cfg, len(specs))
+	if groupErr != nil {
+		return groupErr
+	}
+	clientCfg := client.Config{Groups: uplinkGroups, AutoBestExit: cfg.ExitAutoBest == nil || *cfg.ExitAutoBest, Backups: backups, ExitFlowBalance: cfg.ExitFlowBalance,
 		ExitCapacityMbps: cfg.PeerCapacityMbps, BackupCapacitiesMbps: cfg.PeerBackupCapacityMbps,
 		ExitHopCount: cfg.PeerHopCount, BackupHopCounts: cfg.PeerBackupHopCounts, FailoverAfter: time.Duration(cfg.ExitFailoverMS) * time.Millisecond,
 		OnSwitch: func(from, to netip.AddrPort, reason string) {
@@ -580,6 +590,17 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 	if l2dhcpErr != nil {
 		return l2dhcpErr
 	}
+	var segStore *segstate.Store
+	if l2dhcp != nil {
+		runtimeDir := filepath.Join(*rootFlag, ".runtime")
+		if *statusPath != "" {
+			runtimeDir = filepath.Dir(*statusPath)
+		}
+		segStore = segstate.Open(filepath.Join(runtimeDir, "segment-state.json"), l2cfg.SegmentID, nil)
+		l2dhcp.State = segStore
+		l2dhcp.LeaseFile = filepath.Join(runtimeDir, "l2-dhcp-leases.json")
+		l2dhcp.Logf = func(format string, args ...any) { fmt.Fprintf(logOut, format+"\n", args...) }
+	}
 	routed.gb = c
 	routed.ready = func() bool { return c.Snapshot().Ready > 0 }
 	clientIP, err := netip.ParseAddr(cfg.ClientTunnelIP)
@@ -595,6 +616,8 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 		return fmt.Errorf("create client gVisor gateway link: %w", err)
 	}
 	routed.gvisor.Store(gvisorLink)
+	startStackView(ctx, gvisorLink, *stackViewPath)
+	startGateway(ctx, gvisorLink, *gatewayDirFlag)
 	defer gvisorLink.Close()
 	if sr != nil {
 		sr.run(ctx, sloOpts, routed, c.Snapshot, func() []bond.Alarm {
@@ -617,7 +640,10 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 	}
 	bridge.Uplink = routed
 	if l2cfg != nil {
-		startL2Bridge(ctx, l2cfg, classifier, routed.Submit, gvisorLink.HandleLANFrame, func(m map[string]any) { b, _ := json.Marshal(m); fmt.Println(string(b)) })
+		if segStore != nil {
+			startSegmentState(ctx, l2cfg, segStore, func(format string, args ...any) { fmt.Fprintf(logOut, format+"\n", args...) })
+		}
+		startL2Bridge(ctx, l2cfg, classifier, routed.Submit, gvisorLink.HandleLANFrame, gvisorLink.Counters(), func(m map[string]any) { b, _ := json.Marshal(m); fmt.Println(string(b)) })
 	}
 	omrStatus := &omrState{mode: serverMode}
 	var meter *linkpolicy.Meter
@@ -625,10 +651,7 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 		keys := make([]string, len(specs))
 		policies := make([]linkpolicy.Policy, len(specs))
 		for i := range specs {
-			keys[i] = strconv.Itoa(i) // no adapter index configured: key by uplink slot
-			if i < len(cfg.InterfaceIndex) && cfg.InterfaceIndex[i] != 0 {
-				keys[i] = strconv.Itoa(cfg.InterfaceIndex[i]) // as in the Python config
-			}
+			keys[i] = policyKey(cfg, i) // adapter index as in the Python config, else the uplink slot
 			p, ok := cfg.LinkPolicies[keys[i]]
 			if !ok {
 				return fmt.Errorf("link_policies has no entry for uplink %d (key %q)", i, keys[i])
@@ -689,7 +712,13 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 	}
 	go func() { errs <- c.Run(ctx) }()
 	startDishWatch(ctx, cfg.Dish, c)
+	linePublicIP := publicip.New(len(specs))
+	linePublicIP.Logf = func(f string, a ...any) { fmt.Fprintf(logOut, f+"\n", a...) }
+	linePublicIP.SetSpecs(specs, available)
+	publicIPs.Store(linePublicIP)
+	go linePublicIP.Run(ctx)
 	updateAdapters := func(sp []uplink.Spec, avail []bool) error {
+		linePublicIP.SetSpecs(sp, avail)
 		failed, err := c.UpdateUplinks(sp, avail)
 		for _, f := range failed {
 			fmt.Fprintln(logOut, "uplink rebind failed:", f)
@@ -886,8 +915,18 @@ func statusDocument(cfg fileConfig, peer netip.AddrPort, created time.Time, s cl
 		state = "running"
 	}
 	paths := make([]map[string]any, 0, len(s.Paths))
-	for _, p := range s.Paths {
-		paths = append(paths, map[string]any{"slot": p.Local, "ready": p.Ready, "healthy": p.Healthy, "suspect": p.Suspect,
+	lineIPs := publicIPs.Load().Snapshot()
+	quality, _ := s.QoS["path_quality"].([]bond.PathQuality)
+	aligned := pathQualities(s.Paths, quality)
+	for pi, p := range s.Paths {
+		var pub publicip.Info
+		if p.Local >= 0 && p.Local < len(lineIPs) {
+			pub = lineIPs[p.Local]
+		}
+		line := lineStatus(cfg, p.Local)
+		line["quality"] = qualityStatus(aligned[pi])
+		paths = append(paths, map[string]any{"name": line["name"], "role": line["role"], "cap_up_mbps": line["cap_up_mbps"], "cap_down_mbps": line["cap_down_mbps"], "note": line["note"], "groups": line["groups"], "always_copy": line["always_copy"], "quality": line["quality"],
+			"public_ip": pub.IP, "public_ip_checked": pub.Checked, "public_ip_error": pub.Error, "local_addr": pub.LocalAddr, "slot": p.Local, "ready": p.Ready, "healthy": p.Healthy, "suspect": p.Suspect,
 			"rtt_ms": p.RTTMilliseconds, "rtt_jitter_ms": p.JitterMilliseconds, "wire_tx_bytes": p.WireTX, "wire_rx_bytes": p.WireRX,
 			"bfd": p.BFD, "frer": frerStatus(p), "policy_confirmed": p.PolicyConfirmed, "remote": p.Endpoint.String(), "mtu": mtuStatus(p, df)})
 	}
@@ -942,3 +981,6 @@ func absPath(p string) string {
 	}
 	return p
 }
+
+// publicIPs holds the per-line public address prober (nil until the client starts).
+var publicIPs atomic.Pointer[publicip.Prober]

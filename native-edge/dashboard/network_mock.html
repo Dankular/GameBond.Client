@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>L2 / LAN mock (dev only, not embedded)</title>
+<style>
+:root{font:12px Roboto,"Segoe UI",sans-serif;color:#393b43;background:#fff}*{box-sizing:border-box}body{margin:0}
+html[data-theme=dark]{color-scheme:dark;color:#d7dae0;background:#14161a}
+button,select,input{font:inherit;color:inherit}button,select{border:1px solid #e0e3e8;border-radius:16px;padding:6px 12px;background:#fff;cursor:pointer}button:disabled{opacity:.5;cursor:default}
+input{border:1px solid #dfe3e9;padding:7px;border-radius:6px;background:transparent}
+html[data-theme=dark] button,html[data-theme=dark] select{background:#1f232a;border-color:#343a44}html[data-theme=dark] input{border-color:#343a44}
+.mockbar{padding:6px 14px;border-bottom:1px solid #e6e9ed;display:flex;gap:10px;flex-wrap:wrap;align-items:center;background:#fffbe6;color:#555}
+.panel{padding:14px 20px}.subtabs{display:flex;gap:6px;margin:8px 0 12px}.subtabs .seg{border:0;background:transparent;border-radius:10px}.subtabs .seg.active{background:#0f7ae5;color:#fff}
+.view{display:none}.view.active{display:block}
+th,td{text-align:left}
+</style></head><body>
+<div class="mockbar"><b>Dev mock</b> fixtures stand in for /api/l2/* and /api/stack/*.
+<a href="?">normal</a><a href="?empty=1">empty</a> <a href="?old=1">old backend</a> <a href="?reset=1">counter reset</a><a href="?fail=1">backend down</a>
+<button id="theme" type="button">Toggle dark</button></div>
+<div class="view active" id="scanner"><div class="panel"><div id="legacy"><h1>Network adapters (stub)</h1></div></div></div>
+<script>
+'use strict';
+const q = new URLSearchParams(location.search), EMPTY = q.has('empty'), FAIL = q.has('fail');
+const TOKEN = 'mock', H = { 'X-Token': TOKEN }, $ = id => document.getElementById(id);
+function element(tag, text, attrs = {}) { const e = document.createElement(tag); if (text != null) e.textContent = text; for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); return e; }
+const scanPanel = document.querySelector('#scanner .panel');
+const subTabs = element('div', null, { class: 'subtabs', role: 'tablist' });
+const subDevices = element('button', 'Devices', { class: 'seg active', role: 'tab' });
+subTabs.append(subDevices); scanPanel.prepend(subTabs);
+let scannerSub = 'devices';
+function showScannerSub(which) { scannerSub = which; $('legacy').hidden = which !== 'devices'; subDevices.classList.toggle('active', which === 'devices'); }
+subDevices.onclick = () => showScannerSub('devices');
+function selectTab(id) {}
+$('theme').onclick = () => { const d = document.documentElement; d.dataset.theme = d.dataset.theme === 'dark' ? 'light' : 'dark'; };
+if (q.get('theme')) document.documentElement.dataset.theme = q.get('theme');
+
+// ---- fixtures (times are relative to page load so countdowns look alive) ----
+const T0 = Math.floor(Date.now() / 1000), ago = s => T0 - s, ahead = s => T0 + s;
+const MAC = { ps5: 'c0:15:1b:b2:80:ac', ap: '1c:61:b4:39:88:e8', lap: '9e:b8:14:e2:7d:98', dyn: 'a2:5f:3c:01:77:de', ghost: 'f4:0e:11:5a:9c:02' };
+const dev = (o) => Object.assign({ ip: '', name: '', vendor: '', kind: 'unknown', state: 'online', attention: [], port: 'l2-bridge', first_seen: ago(86400), last_seen: ago(1), lease_expires: 0, neighbor_state: 'reachable', flows: 0, bytes_up: 0, bytes_down: 0, dhcp: { discover: 0, offer: 0, request: 0, ack: 0, nak: 0 } }, o);
+const DEVICES = [
+  dev({ mac: MAC.ps5, ip: '10.78.0.10', name: 'PS5', vendor: 'Sony Interactive', kind: 'reserved', last_seen: ago(1), lease_expires: ahead(40000), flows: 14, bytes_up: 48e6, bytes_down: 2.1e9, dhcp: { discover: 2, offer: 2, request: 2, ack: 2, nak: 0 } }),
+  dev({ mac: MAC.ap, ip: '10.78.0.11', name: 'Archer AP', vendor: 'TP-Link', kind: 'reserved', last_seen: ago(3), lease_expires: ahead(41000), flows: 3, bytes_up: 2e6, bytes_down: 6e6, dhcp: { discover: 1, offer: 1, request: 1, ack: 1, nak: 0 } }),
+  dev({ mac: MAC.lap, ip: '10.78.0.12', name: 'Laptop', vendor: 'Intel', kind: 'reserved', state: 'idle', last_seen: ago(12), lease_expires: ahead(39000), flows: 6, bytes_up: 90e6, bytes_down: 410e6, dhcp: { discover: 3, offer: 3, request: 3, ack: 3, nak: 1 } }),
+  dev({ mac: MAC.dyn, ip: '10.78.0.101', name: '', vendor: '', kind: 'dynamic', state: 'idle', last_seen: ago(180), lease_expires: ahead(540), flows: 1, bytes_up: 12e3, bytes_down: 30e3, dhcp: { discover: 1, offer: 1, request: 1, ack: 1, nak: 0 } }),
+  dev({ mac: MAC.ghost, ip: '', name: '<img src=x onerror=alert(1)>', vendor: '', kind: 'unknown', state: 'online', attention: ['no_lease', 'unanswered:dhcp_pool_exhausted'], last_seen: ago(8), neighbor_state: '', dhcp: { discover: 3, offer: 0, request: 0, ack: 0, nak: 0 } }),
+  dev({ mac: '3c:22:fb:00:11:22', ip: '10.78.0.14', name: 'Old tablet', vendor: 'Apple', kind: 'dynamic', state: 'offline', attention: ['arp_conflict'], last_seen: ago(7200), lease_expires: ago(60), neighbor_state: 'stale' })
+];
+const devices = () => ({ generated: T0, devices: EMPTY ? [] : DEVICES, counts: EMPTY ? { online: 0, offline: 0, attention: 0 } : { online: 3, offline: 1, attention: 2 }, truncated: false });
+const detail = mac => { const d = DEVICES.find(x => x.mac === mac); if (!d) return null; return Object.assign({}, d, {
+  neighbors: [{ ip: d.ip || '10.78.0.250', mac, state: d.neighbor_state || 'failed', nic: 'lan' }],
+  flows: d.flows ? [{ proto: 'tcp', src: d.ip + ':51234', dst: '104.16.0.1:443', state: 'ESTABLISHED', age_seconds: 42, bytes_up: 12e3, bytes_down: 880e3 }, { proto: 'udp', src: d.ip + ':3478', dst: '8.8.8.8:53', state: 'ASSURED', age_seconds: 5, bytes_up: 80, bytes_down: 120 }] : [],
+  events: [{ at: ago(8), type: 'dhcp_discover', detail: 'no offer: pool exhausted' }, { at: ago(11), type: 'dhcp_discover', detail: 'no offer: pool exhausted' }, { at: ago(14), type: 'dhcp_discover', detail: 'no offer: pool exhausted' }, { at: ago(3600), type: 'first_seen', detail: '' }],
+  leases: d.lease_expires ? [{ ip: d.ip, issued: ago(3600), expires: d.lease_expires }] : [] }); };
+const dhcp = () => ({ range_start: '10.78.0.100', range_end: '10.78.0.249', lease_seconds: 600, pool: { total: 150, reserved: 3, dynamic: EMPTY ? 0 : 1, free: EMPTY ? 147 : 146 },
+  leases: EMPTY ? [] : [{ mac: MAC.dyn, ip: '10.78.0.101', name: '', kind: 'dynamic', issued: ago(60), expires: ahead(540) }, { mac: '3c:22:fb:00:11:22', ip: '10.78.0.14', name: 'Old tablet', kind: 'dynamic', issued: ago(900), expires: ago(60) }, { mac: MAC.ps5, ip: '10.78.0.10', name: 'PS5', kind: 'reserved', issued: ago(500), expires: ahead(40000) }],
+  reservations: EMPTY ? [] : [{ mac: MAC.ps5, ip: '10.78.0.10', name: 'PS5' }, { mac: MAC.ap, ip: '10.78.0.11', name: 'Archer AP' }, { mac: MAC.lap, ip: '10.78.0.12', name: 'Laptop' }],
+  servers_seen: EMPTY ? [] : [{ ip: '10.78.0.1', mac: '02:00:00:00:00:01', authoritative: true, last_offer: ago(50) }, { ip: '10.78.0.77', mac: 'de:ad:be:ef:00:77', authoritative: false, last_offer: ago(300) }],
+  servers_note: 'Servers are learned from Offers seen on the bridge.', counters: { discover: 9, offer: 6, request: 6, ack: 6, nak: 1, decline: 0, pool_exhausted: 3, local_unanswered: 3 } });
+const arp = () => ({ entries: EMPTY ? [] : [{ ip: '10.78.0.10', mac: MAC.ps5, nic: 'lan', state: 'reachable', age_seconds: 4, source: 'learned', has_lease: true }, { ip: '10.78.0.14', mac: '3c:22:fb:00:11:22', nic: 'lan', state: 'stale', age_seconds: 7000, source: 'learned', has_lease: false }, { ip: '10.78.0.200', mac: MAC.ghost, nic: 'lan', state: 'probe', age_seconds: 22, source: 'learned', has_lease: false }],
+  conflicts: EMPTY ? [] : [{ kind: 'arp_without_lease', detail: '10.78.0.14 answers ARP from 3c:22:fb:00:11:22 but holds no lease or reservation', mac: '3c:22:fb:00:11:22', ip: '10.78.0.14' }],
+  unanswered: EMPTY ? { total: 0, reasons: {}, recent: [] } : { total: 3, reasons: { dhcp_pool_exhausted: 3 }, recent: [{ mac: MAC.ghost, reason: 'dhcp_pool_exhausted', at: ago(8) }, { mac: MAC.ghost, reason: 'dhcp_pool_exhausted', at: ago(11) }] }, truncated: false });
+const segment = () => ({ segment_id: 'seg-home', revision: 1795597665156, updated_at: ago(5400), dhcp: { range_start: '10.78.0.100', range_end: '10.78.0.249', lease_seconds: 600 }, dns: { upstreams: ['1.1.1.1', '9.9.9.9'] }, gateway: '10.78.0.1', mtu: 1500,
+  push: { configured: true, last_ok: ago(20), last_error: '', exits: [{ id: 'exit-a', revision: 1795597665156, in_sync: true }, { id: 'exit-b', revision: 1795597600000, in_sync: false }] } });
+const nics = () => ({ nics: EMPTY ? [] : [
+  { id: 1, name: 'app', mac: '02:00:00:00:00:10', mtu: 1500, up: true, promiscuous: false, spoofing: false, addresses: ['10.78.0.1/24'], rx_packets: 120345, rx_bytes: 99e6, tx_packets: 118000, tx_bytes: 87e6, drops: { no_buffer: 0, bad_checksum: 0 } },
+  { id: 2, name: 'bond', mac: '02:00:00:00:00:11', mtu: 1400, up: true, promiscuous: true, spoofing: true, addresses: [], rx_packets: 5000, rx_bytes: 4e6, tx_packets: 5100, tx_bytes: 5e6, drops: { queue_full: 17, bad_checksum: 2 } },
+  { id: 3, name: 'lan', mac: '02:00:00:00:00:12', mtu: 1500, up: false, promiscuous: true, spoofing: false, addresses: [], rx_packets: 0, rx_bytes: 0, tx_packets: 0, tx_bytes: 0, drops: { unknown_l3_protocol: 2196, down_drop_echo: 0 } }] });
+// counters move with the clock so the Rate column has something to show; ?old=1 drops the ethertype fields (older backend), ?reset=1 resets tcp.retransmits after 8 s
+const sec0 = () => (Date.now() / 1000) - T0, grow = (base, perSec) => Math.floor(base + perSec * sec0());
+const stats = () => { const o = { ip: { packets_received: grow(120000, 340), valid_packets_received: grow(119000, 338), invalid_destination_addresses_received: 4, malformed_packets_received: 0, forwarded_packets: grow(100500, 280), forwarding_host_unreachable: 5, forwarding_errors: 0, outgoing_packet_errors: 1, ttl_exceeded: 2, packets_sent: grow(118000, 300) },
+  icmp: { echo_requests: 12, destination_unreachable: 1, packets_received: 40 }, udp: { packets_received: grow(9000, 12), checksum_errors: 0, unknown_port_errors: 31, packets_sent: grow(8800, 12) },
+  tcp: { active_connection_openings: 400, failed_connection_attempts: 6, retransmits: q.has('reset') && sec0() > 8 ? 3 : grow(900, 0.5), resets_sent: 7, valid_segments_received: grow(70000, 150) },
+  arp: { requests_received: 300, replies_received: 280, requests_received_unknown_target_address: 3 }, bridge: { up: grow(120000, 340), down: grow(118000, 300), local: 340, local_reply: 300, down_drop_echo: 12 } };
+  if (!q.has('old')) { o.ethertypes = { lan: [{ ethertype: '0x86dd', name: 'IPv6', rx: grow(2100, 3), tx: 0, last_mac: MAC.lap, last_seen: ago(2) }, { ethertype: '0x88cc', name: 'LLDP', rx: 96, tx: 0, last_mac: MAC.ap, last_seen: ago(25) }], bond: [{ ethertype: '0x86dd', name: 'IPv6', rx: 15, tx: 2, last_mac: '<b>de:ad</b>', last_seen: ago(400) }] };
+    o.ipv6_icmp = { lan: { neighbor_solicit: 410, neighbor_advert: 52, router_solicit: 3, multicast_listener_report: 1650 } }; }
+  return o; };
+const routes = () => ({ forwarding: true, routes: [{ destination: '10.78.0.0/24', gateway: '', nic: 'lan', metric: 0 }, { destination: '0.0.0.0/0', gateway: '10.78.0.1', nic: 'bond', metric: 100 },
+  { destination: '10.78.0.10/32', gateway: '', nic: 'lan', metric: 1 }, { destination: '10.78.0.11/32', gateway: '', nic: 'lan', metric: 2 }, { destination: '10.78.0.12/32', gateway: '', nic: 'lan', metric: 3 },
+  { destination: '10.78.0.128/25', gateway: '', nic: 'lan', metric: 4 }, { destination: '10.78.0.100/30', gateway: '', nic: 'lan', metric: 5 }], addresses: [{ nic: 'app', address: '10.78.0.1/24' }] });
+const nat = () => ({ rules: [{ table: 'nat', chain: 'POSTROUTING', target: 'MASQUERADE', match: 'out=bond', hits: 14023 }], flows: [], conntrack_available: false });
+const flows = p => ({ flows: EMPTY ? [] : [{ proto: 'tcp', src: '10.78.0.10:51234', dst: '104.16.0.1:443', state: 'ESTABLISHED', age_seconds: 42, bytes_up: 12e3, bytes_down: 880e6, mac: MAC.ps5, nat_to: '203.0.113.5:40001' }, { proto: 'udp', src: '10.78.0.12:3478', dst: '8.8.8.8:53', state: 'ASSURED', age_seconds: 5, bytes_up: 80, bytes_down: 120, mac: MAC.lap, nat_to: '' }].filter(f => !p || f.proto === p), top_talkers: EMPTY ? [] : [{ mac: MAC.ps5, ip: '10.78.0.10', bytes: 2.1e9 }, { mac: MAC.lap, ip: '10.78.0.12', bytes: 500e6 }], truncated: false });
+
+const realFetch = window.fetch;
+window.fetch = async (url) => {
+  await new Promise(r => setTimeout(r, 60));
+  if (!String(url).startsWith('/api/') && !String(url).includes('/api/')) return realFetch(url);
+  if (FAIL) throw new TypeError('Failed to fetch');
+  const u = new URL(url, location.href), p = u.pathname.replace(/^.*\/api\//, '');
+  let body = null;
+  if (p === 'l2/devices') body = devices(); else if (p.startsWith('l2/devices/')) body = detail(decodeURIComponent(p.slice(11)));
+  else if (p === 'l2/dhcp') body = dhcp(); else if (p === 'l2/arp') body = arp(); else if (p === 'l2/segment') body = segment();
+  else if (p === 'stack/nics') body = nics(); else if (p === 'stack/stats') body = stats(); else if (p === 'stack/routes') body = routes();
+  else if (p === 'stack/nat') body = nat(); else if (p === 'stack/flows') body = flows(u.searchParams.get('proto'));
+  return new Response(JSON.stringify(body || { error: 'not found' }), { status: body ? 200 : 404, headers: { 'Content-Type': 'application/json' } });
+};
+</script>
+<script src="widget_network.js"></script>
+<script>
+showScannerSub('l2');
+const v = q.get('view'); if (v) document.querySelector('[data-fk="view:' + v + '"]').click();
+const open = q.get('open'); if (open) setTimeout(() => document.querySelector('[data-fk="row:' + open + '"]').click(), 400);
+</script>
+</body></html>

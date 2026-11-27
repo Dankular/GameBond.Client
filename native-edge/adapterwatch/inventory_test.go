@@ -89,3 +89,30 @@ func TestInventoryPollRetriesDiscoveryAndUpdate(t *testing.T) {
 		t.Fatal("unchanged inventory caused updates", updates.Load())
 	}
 }
+
+// Three lines: removing the middle adapter parks only its slot and adding it back (new index
+// and address) returns it to the same slot, so per-slot policy never moves to another line.
+func TestInventoryThreeLinesKeepSlotsWhenAnAdapterLeavesAndReturns(t *testing.T) {
+	slots := []Slot{
+		{Spec: uplink.Spec{Addr: netip.IPv4Unspecified(), InterfaceIndex: 11}, Identity: "{ONE}"},
+		{Spec: uplink.Spec{Addr: netip.IPv4Unspecified(), InterfaceIndex: 12}, Identity: "{TWO}"},
+		{Spec: uplink.Spec{Addr: netip.IPv4Unspecified(), InterfaceIndex: 13}, Identity: "{THREE}"},
+	}
+	lookup := func(netip.Addr) (int, string, error) { return 0, "", errors.New("not present") }
+	row := func(id string, idx int, ip string) uplink.Adapter {
+		return uplink.Adapter{ID: id, Index: idx, Up: true, Addresses: []string{ip}, Gateway: "10.0.0.1"}
+	}
+	rows := []uplink.Adapter{row("{one}", 11, "10.0.1.2"), row("{two}", 12, "10.0.2.2"), row("{three}", 13, "10.0.3.2")}
+	specs, avail := PlanInventory(slots, rows, lookup)
+	if len(specs) != 3 || !avail[0] || !avail[1] || !avail[2] || specs[2].Addr.String() != "10.0.3.2" {
+		t.Fatal(specs, avail)
+	}
+	specs, avail = PlanInventory(slots, []uplink.Adapter{rows[0], rows[2]}, lookup)
+	if len(specs) != 3 || !avail[0] || avail[1] || !avail[2] || specs[2].Addr.String() != "10.0.3.2" || specs[2].InterfaceIndex != 13 {
+		t.Fatal("removal moved another slot", specs, avail)
+	}
+	specs, avail = PlanInventory(slots, []uplink.Adapter{rows[2], row("{two}", 40, "10.0.9.9"), rows[0]}, lookup)
+	if !avail[0] || !avail[1] || !avail[2] || specs[1].Addr.String() != "10.0.9.9" || specs[1].InterfaceIndex != 40 || specs[2].InterfaceIndex != 13 {
+		t.Fatal("return changed slots", specs, avail)
+	}
+}

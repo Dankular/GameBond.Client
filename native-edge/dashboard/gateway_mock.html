@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gateway mock (dev only, not embedded)</title>
+<style>
+:root{font:12px Roboto,"Segoe UI",sans-serif;color:#393b43;background:#fff}*{box-sizing:border-box}body{margin:0}
+html[data-theme=dark]{color-scheme:dark;color:#d7dae0;background:#14161a}
+button,select,input{font:inherit;color:inherit}button,select{border:1px solid #e0e3e8;border-radius:16px;padding:6px 12px;background:#fff;cursor:pointer}button:disabled{opacity:.5;cursor:default}
+input{border:1px solid #dfe3e9;padding:7px;border-radius:6px;background:transparent}
+html[data-theme=dark] button,html[data-theme=dark] select{background:#1f232a;border-color:#343a44}html[data-theme=dark] input{border-color:#343a44}
+html[data-theme=dark] dialog{background:#1c1f25;color:#d7dae0}
+.mockbar{padding:6px 14px;border-bottom:1px solid #e6e9ed;display:flex;gap:10px;flex-wrap:wrap;align-items:center;background:#fffbe6;color:#555}
+html[data-theme=dark] .mockbar{background:#2a2614;color:#d9cfa0;border-color:#3a3520}
+.panel{padding:14px 20px}.subtabs{display:flex;gap:6px;margin:8px 0 12px}.subtabs .seg{border:0;background:transparent;border-radius:10px}.subtabs .seg.active{background:#0f7ae5;color:#fff}
+.view{display:none}.view.active{display:block}
+th,td{text-align:left}
+</style></head><body>
+<div class="mockbar"><b>Dev mock</b> fake gateway-config daemon in JS (state is in memory; the timeout is real but capped at 25 s).
+<a href="?">normal</a> <a href="?empty=1">empty</a> <a href="?down=1">daemon down</a> <a href="?pending=1">pending</a>
+<label><input type="checkbox" id="downbox"> daemon down</label>
+<button id="theme" type="button">Toggle dark</button></div>
+<div class="view active" id="scanner"><div class="panel"><div id="legacy"><h1>Network adapters (stub)</h1></div></div></div>
+<script>
+'use strict';
+const q = new URLSearchParams(location.search);
+const TOKEN = 'mock', H = { 'X-Token': TOKEN, 'Content-Type': 'application/json' }, $ = id => document.getElementById(id);
+function element(tag, text, attrs = {}) { const e = document.createElement(tag); if (text != null) e.textContent = text; for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); return e; }
+const scanPanel = document.querySelector('#scanner .panel');
+const subTabs = element('div', null, { class: 'subtabs', role: 'tablist' });
+const subDevices = element('button', 'Devices', { class: 'seg active', role: 'tab' });
+subTabs.append(subDevices); scanPanel.prepend(subTabs);
+let scannerSub = 'devices';
+function showScannerSub(which) { scannerSub = which; $('legacy').hidden = which !== 'devices'; subDevices.classList.toggle('active', which === 'devices'); }
+subDevices.onclick = () => showScannerSub('devices');
+function selectTab(id) {}
+$('theme').onclick = () => { const d = document.documentElement; d.dataset.theme = d.dataset.theme === 'dark' ? 'light' : 'dark'; };
+if (q.get('theme')) document.documentElement.dataset.theme = q.get('theme');
+// the real page has widget_theme.js dark rules for dialog; the mock only needs the basics
+
+// ---------------- fake daemon ----------------
+const SKEW = Number(q.get('skew') || 7);                 // the "daemon" clock is ahead of the browser clock
+const srv = () => Date.now() / 1000 + SKEW;
+const clone = o => JSON.parse(JSON.stringify(o));
+let down = q.has('down');
+$('downbox').checked = down; $('downbox').onchange = () => { down = $('downbox').checked; };
+let rev = 1795600000000;
+const MAC = { ps5: 'c0:15:1b:b2:80:ac', ap: '1c:61:b4:39:88:e8', lap: '9e:b8:14:e2:7d:98', ghost: 'f4:0e:11:5a:9c:02' };
+const FIXTURE = () => ({ version: 1, revision: rev, updated_at: new Date().toISOString(), note: 'initial', firewall: {
+  defaults: { input: 'accept', forward: 'accept', output: 'accept' },
+  zones: [{ name: 'lan', nics: ['lan'], input: 'accept', forward: 'accept', masq: false, mss_clamp: false }, { name: 'wan', nics: ['bond'], input: 'drop', forward: 'drop', masq: true, mss_clamp: true }],
+  forwardings: [{ src: 'lan', dest: 'wan' }],
+  rules: [
+    { id: 'r0a1b2c3d', name: 'Allow DNS to gateway', enabled: true, src: 'lan', dest: 'gateway', proto: 'udp', dest_port: '53', target: 'accept', log: false },
+    { id: 'r1d4e5f60', name: 'Block guest to PS5', enabled: true, src: 'lan', dest: 'lan', proto: 'tcp', src_ip: '10.78.0.12', dest_ip: '10.78.0.10', dest_port: '80,443,8000-8100', target: 'drop', log: true },
+    { id: 'r2aabbccd', name: '<img src=x onerror=alert(1)>', enabled: false, src: 'wan', dest: 'lan', proto: 'any', target: 'reject', log: false },
+    { id: 'r3deadbee', name: 'Allow ping from LAN', enabled: true, src: 'lan', dest: '', proto: 'icmp', target: 'accept', log: false }],
+  port_forwards: [{ id: 'r4f00d001', name: 'Game host', enabled: true, src_zone: 'wan', proto: 'tcpudp', src_dport: '3074', dest_ip: '10.78.0.10', dest_port: '3074' }, { id: 'r5f00d002', name: 'Web server', enabled: false, src_zone: 'wan', proto: 'tcp', src_dport: '8080', dest_ip: '10.78.0.20', dest_port: '80' }],
+  nat: [{ id: 'r6c0ffee1', name: 'Masquerade lan to wan', enabled: true, type: 'masquerade', src_zone: 'lan', dest_zone: 'wan' }] },
+  dns: { local_domain: 'lan', upstreams: ['1.1.1.1', '8.8.8.8'], records: [{ id: 'r7d00d001', name: 'ps5.lan', type: 'A', value: '10.78.0.10', ttl: 300 }, { id: 'r8d00d002', name: 'console.lan', type: 'CNAME', value: 'ps5.lan', ttl: 300 }] },
+  dhcp: { range_start: '10.78.0.100', range_end: '10.78.0.249', lease_seconds: 86400, leases: [{ mac: MAC.ps5, ip: '10.78.0.10', name: 'PS5' }, { mac: MAC.ap, ip: '10.78.0.11', name: 'Archer AP' }] } });
+let confirmed = q.has('empty') ? null : FIXTURE();
+let pendingCfg = null, pending = null, timer = 0, lastResult = { id: '', action: '', ok: true, error: '', errors: [], at: 0 };
+let history = q.has('empty') ? [] : [{ revision: rev - 7200000, at: Math.floor(srv() - 7200), actor: 'dashboard', note: 'before game night', state: 'confirmed', config: null }, { revision: rev - 3600000, at: Math.floor(srv() - 3600), actor: 'dashboard', note: 'tried blocking IPv6', state: 'reverted', config: null }, { revision: rev, at: Math.floor(srv() - 600), actor: 'dashboard', note: 'initial', state: 'confirmed', config: null }];
+for (const e of history) { const c = FIXTURE(); c.revision = e.revision; c.note = e.note; if (e.revision !== rev) { c.firewall.rules.pop(); c.dhcp.leases.pop(); if (e.state === 'reverted') c.dns.upstreams = ['9.9.9.9']; } e.config = c; }
+let audit = history.slice().reverse().flatMap(e => [{ at: e.at, actor: e.actor, action: 'apply', revision: e.revision, ok: true, error: '', diff_summary: '+1 rule, ~2 fields' }, { at: e.at + 40, actor: e.state === 'reverted' ? 'daemon' : e.actor, action: e.state === 'reverted' ? 'auto-revert' : 'confirm', revision: e.revision, ok: true, error: '', diff_summary: '' }]).sort((a, b) => b.at - a.at);
+audit.unshift({ at: Math.floor(srv() - 20), actor: 'dashboard', action: 'apply', revision: rev + 1, ok: false, error: 'applier firewall: unsupported', diff_summary: '' });
+if (q.has('pending') || q.get('demo') === 'pending') { pendingCfg = FIXTURE(); pendingCfg.firewall.rules[0].dest_port = '53,5353'; rev += 1000; pending = { revision: rev, applied_at: Math.floor(srv() - 30), confirm_deadline: Math.floor(srv() + 58), timeout_seconds: 90, note: 'allow mDNS' }; timer = setTimeout(timeout, 58000); }
+const devices = [
+  { mac: MAC.ps5, ip: '10.78.0.10', name: 'PS5', vendor: 'Sony Interactive', kind: 'reserved' }, { mac: MAC.ap, ip: '10.78.0.11', name: 'Archer AP', vendor: 'TP-Link', kind: 'reserved' },
+  { mac: MAC.lap, ip: '10.78.0.12', name: 'Laptop', vendor: 'Intel', kind: 'dynamic' }, { mac: MAC.ghost, ip: '10.78.0.101', name: '<b>ghost</b>', vendor: '', kind: 'dynamic' }];
+const startT = Date.now();
+function counters() { const s = (Date.now() - startT) / 1000, c = (id, k) => ({ packets: Math.floor(k * s * 7 + id.length * 11), bytes: Math.floor(k * s * 4200) });
+  const o = { generated: Math.floor(srv()), rules: {}, port_forwards: {}, nat: {} };
+  const d = (confirmed || {}).firewall || {}; (d.rules || []).forEach((r, i) => { if (r.enabled) o.rules[r.id] = c(r.id, i + 1); }); (d.port_forwards || []).forEach(r => { if (r.enabled) o.port_forwards[r.id] = c(r.id, 2); }); (d.nat || []).forEach(r => { if (r.enabled) o.nat[r.id] = c(r.id, 9); }); return o; }
+function state() { return { generated: Math.floor(srv()), active_revision: pending ? pending.revision : confirmed ? confirmed.revision : 0, confirmed_revision: confirmed ? confirmed.revision : 0, pending: pending, last_result: lastResult,
+  appliers: { firewall: { ok: true, rules: confirmed ? confirmed.firewall.rules.length : 0, error: '' }, dns: { ok: true, error: '' }, dhcp: { ok: !q.has('badapplier'), error: q.has('badapplier') ? 'pool overlaps a static lease' : '' } },
+  history: history.map(({ config, ...m }) => m), defaults_in_effect: !confirmed }; }
+
+// validation: a small subset of what the real appliers say, enough to exercise inline errors
+const PORTS = /^\d+(-\d+)?(,\d+(-\d+)?)*$/, IP = /^(\d{1,3}\.){3}\d{1,3}(\/\d{1,2})?$/, MACRE = /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/;
+const okPorts = s => !s || (PORTS.test(s) && s.split(',').every(p => p.split('-').every(n => +n >= 1 && +n <= 65535) && (p.split('-').length < 2 || +p.split('-')[0] <= +p.split('-')[1])));
+const okIP = s => IP.test(s) && s.split('/')[0].split('.').every(n => +n <= 255);
+function check(c) {
+  const e = [], add = (path, message) => e.push({ path, message });
+  const fw = c.firewall; if (c.version !== 1) add('version', 'must be 1');
+  if (fw) {
+    const zones = new Set((fw.zones || []).map(z => z.name)), ids = new Set();
+    (fw.zones || []).forEach((z, i) => { if (!/^[a-z][a-z0-9_]*$/.test(z.name || '')) add('firewall.zones[' + i + '].name', 'use lower-case letters, digits and underscores'); if (!(z.nics || []).length) add('firewall.zones[' + i + '].nics', 'a zone needs at least one NIC'); });
+    (fw.forwardings || []).forEach((f, i) => { if (!zones.has(f.src)) add('firewall.forwardings[' + i + '].src', 'unknown zone "' + f.src + '"'); if (!zones.has(f.dest)) add('firewall.forwardings[' + i + '].dest', 'unknown zone "' + f.dest + '"'); });
+    (fw.rules || []).forEach((r, i) => { const p = 'firewall.rules[' + i + ']';
+      if (ids.has(r.id)) add(p + '.id', 'duplicate id'); ids.add(r.id);
+      if (!r.name) add(p + '.name', 'a name is required');
+      if (r.src && !zones.has(r.src)) add(p + '.src', 'unknown zone "' + r.src + '"'); if (r.dest && r.dest !== 'gateway' && !zones.has(r.dest)) add(p + '.dest', 'unknown zone "' + r.dest + '"');
+      for (const k of ['src_port', 'dest_port']) if (!okPorts(r[k])) add(p + '.' + k, 'ports are N, N-M or a comma list between 1 and 65535');
+      for (const k of ['src_ip', 'dest_ip']) if (r[k] && !okIP(r[k])) add(p + '.' + k, 'not a valid IPv4 address or CIDR');
+      if (r.src_mac && !MACRE.test(r.src_mac)) add(p + '.src_mac', 'MAC must be lower-case aa:bb:cc:dd:ee:ff'); });
+    (fw.port_forwards || []).forEach((r, i) => { const p = 'firewall.port_forwards[' + i + ']'; if (!zones.has(r.src_zone)) add(p + '.src_zone', 'unknown zone "' + r.src_zone + '"'); if (!r.src_dport || !okPorts(r.src_dport)) add(p + '.src_dport', 'ports are N, N-M or a comma list between 1 and 65535'); if (!okIP(r.dest_ip || '')) add(p + '.dest_ip', 'not a valid IPv4 address'); });
+  }
+  if (c.dhcp) { const macs = new Set(), ips = new Set();
+    (c.dhcp.leases || []).forEach((l, i) => { const p = 'dhcp.leases[' + i + ']'; if (!MACRE.test(l.mac || '')) add(p + '.mac', 'MAC must be lower-case aa:bb:cc:dd:ee:ff'); else if (macs.has(l.mac)) add(p + '.mac', 'duplicate MAC address'); macs.add(l.mac); if (!okIP(l.ip || '')) add(p + '.ip', 'not a valid IPv4 address'); else if (ips.has(l.ip)) add(p + '.ip', 'duplicate IP address'); ips.add(l.ip); });
+    if (!okIP(c.dhcp.range_start || '')) add('dhcp.range_start', 'not a valid IPv4 address'); if (!okIP(c.dhcp.range_end || '')) add('dhcp.range_end', 'not a valid IPv4 address'); }
+  return e;
+}
+function diff(a, b, path, out) {
+  out = out || []; path = path || '';
+  if (a && b && typeof a === 'object' && typeof b === 'object' && !Array.isArray(a) && !Array.isArray(b)) {
+    for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) { if (!path && ['revision', 'updated_at', 'note'].includes(k)) continue; const p = path ? path + '.' + k : k;
+      if (!(k in a)) out.push({ path: p, op: 'add', after: b[k] }); else if (!(k in b)) out.push({ path: p, op: 'remove', before: a[k] }); else diff(a[k], b[k], p, out); } return out; }
+  if (Array.isArray(a) && Array.isArray(b) && a.every(x => x && typeof x === 'object' && !Array.isArray(x)) && b.every(x => x && typeof x === 'object' && !Array.isArray(x))) {
+    const key = x => x.id || x.mac || x.name || (x.src + '>' + x.dest), bm = new Map(b.map((x, i) => [key(x), i])), am = new Map(a.map((x, i) => [key(x), i]));
+    a.forEach((x, i) => { if (!bm.has(key(x))) out.push({ path: path + '[' + i + ']', op: 'remove', before: x }); else { const j = bm.get(key(x)); if (j !== i) out.push({ path: path + '[' + i + ']', op: 'change', before: 'position ' + (i + 1), after: 'position ' + (j + 1) }); diff(x, b[j], path + '[' + j + ']', out); } });
+    b.forEach((x, j) => { if (!am.has(key(x))) out.push({ path: path + '[' + j + ']', op: 'add', after: x }); }); return out; }
+  if (JSON.stringify(a) !== JSON.stringify(b)) out.push({ path, op: 'change', before: a, after: b });
+  return out;
+}
+function timeout() { if (!pending) return; finish('reverted', 'daemon', 'auto-revert'); }
+function finish(state, actor, action) {
+  clearTimeout(timer); const p = pending; pending = null;
+  history.push({ revision: p.revision, at: Math.floor(srv()), actor: 'dashboard', note: p.note, state, config: Object.assign(clone(pendingCfg), { revision: p.revision }) });
+  if (state === 'confirmed') { confirmed = Object.assign(clone(pendingCfg), { revision: p.revision }); }
+  audit.unshift({ at: Math.floor(srv()), actor, action, revision: p.revision, ok: true, error: '', diff_summary: '' });
+  lastResult = { id: '', action, ok: true, error: '', errors: [], at: Math.floor(srv()) };
+}
+function applyCfg(body, action) {
+  const c = body.config, errs = check(c);
+  if (errs.length) { lastResult = { id: '', action: 'apply', ok: false, error: 'validation failed', errors: errs, at: Math.floor(srv()) }; return [400, { error: 'validation failed', errors: errs }]; }
+  if (pending) return [409, { error: 'a change is already pending' }];
+  const secs = Math.min(body.confirm_seconds || 90, 25);
+  rev += 1000; pendingCfg = clone(c);
+  pending = { revision: rev, applied_at: Math.floor(srv()), confirm_deadline: Math.floor(srv()) + secs, timeout_seconds: secs, note: body.note || '' };
+  clearTimeout(timer); timer = setTimeout(timeout, secs * 1000);
+  audit.unshift({ at: Math.floor(srv()), actor: 'dashboard', action, revision: rev, ok: true, error: '', diff_summary: diff(confirmed || {}, c).length + ' changes' });
+  lastResult = { id: '', action, ok: true, error: '', errors: [], at: Math.floor(srv()) };
+  return [200, { id: 'mock', ok: true, state_revision: rev }];
+}
+function route(method, path, body, u) {
+  if (path === 'state') return [200, state()];
+  if (path === 'counters') return [200, counters()];
+  if (path === 'config') return [200, { config: confirmed ? clone(confirmed) : null, state: state(), defaults_available: false, source: confirmed ? 'confirmed' : 'none' }];
+  if (path === 'history') return [200, { history: state().history }];
+  if (path.startsWith('history/')) { const e = history.find(h => String(h.revision) === path.slice(8)); return e ? [200, clone(e.config)] : [404, { error: 'unknown revision' }]; }
+  if (path === 'audit') return [200, { entries: audit.slice(0, Number(u.searchParams.get('limit') || 100)) }];
+  if (path === 'validate') { const errs = check(body.config); return [200, { ok: !errs.length, errors: errs }]; }
+  if (path === 'diff') { const errs = check(body.config); return errs.length ? [400, { error: 'validation failed', errors: errs }] : [200, { changes: diff(confirmed || {}, body.config) }]; }
+  if (path === 'apply' || path === 'import') return applyCfg(body, 'apply');
+  if (path === 'confirm') { if (!pending || pending.revision !== body.revision) return [409, { error: 'stale revision' }]; finish('confirmed', 'dashboard', 'confirm'); return [200, { ok: true }]; }
+  if (path === 'revert') { if (!pending) return [409, { error: 'nothing pending' }]; finish('reverted', 'dashboard', 'revert'); return [200, { ok: true }]; }
+  if (path === 'restore') { const e = history.find(h => h.revision === body.revision); if (!e) return [404, { error: 'unknown revision' }]; return applyCfg({ config: e.config, note: 'restore ' + e.revision, confirm_seconds: body.confirm_seconds }, 'restore'); }
+  return [404, { error: 'not found' }];
+}
+const realFetch = window.fetch;
+window.fetch = async (url, opts = {}) => {
+  await new Promise(r => setTimeout(r, 40));
+  const u = new URL(url, location.href), p = u.pathname.replace(/^.*\/api\//, '');
+  if (!u.pathname.includes('/api/')) return realFetch(url, opts);
+  if (p === 'l2/devices') return new Response(JSON.stringify({ generated: 1, devices: devices }), { status: 200 });
+  if (!p.startsWith('gw/')) return new Response('{}', { status: 404 });
+  const gw = p.slice(3);
+  if (down && gw !== 'export') return new Response(JSON.stringify({ error: 'client daemon not running or too old' }), { status: 503, headers: { 'Content-Type': 'application/json' } });
+  if (gw === 'export') { if (!confirmed) return new Response('{"error":"no confirmed configuration to export"}', { status: 404 }); return new Response(JSON.stringify(confirmed, null, 2), { status: 200, headers: { 'Content-Type': 'application/json', 'Content-Disposition': 'attachment; filename="gateway-config-' + confirmed.revision + '.json"' } }); }
+  const [code, body] = route(opts.method || 'GET', gw, opts.body ? JSON.parse(opts.body) : {}, u);
+  return new Response(JSON.stringify(body), { status: code, headers: { 'Content-Type': 'application/json' } });
+};
+</script>
+<script src="widget_gateway.js"></script>
+<script>
+// ---- scripted demos for screenshots: ?demo=error|diff|pending  &view=firewall|dns|...  ----
+showScannerSub('gateway');
+(async () => {
+  const wait = ms => new Promise(r => setTimeout(r, ms)), click = sel => { const e = document.querySelector(sel); if (e) e.click(); return e; };
+  const v = q.get('view'), demo = q.get('demo');
+  await wait(400);
+  if (v) { click('#gw-tab-' + v); await wait(300); }
+  if (demo === 'error' || demo === 'diff') {
+    click('#gw-tab-firewall'); await wait(300);
+    click('[data-fk="ed:firewall.rules[1]"]'); await wait(150);
+    const set = (path, val) => { const i = document.querySelector('[data-path="' + path + '"]'); i.value = val; i.dispatchEvent(new Event(i.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true })); };
+    if (demo === 'error') { set('firewall.rules[1].dest_port', '99999'); set('firewall.rules[1].src', 'lan'); await wait(1400); }
+    else { set('firewall.rules[1].dest_port', '80,443'); click('#gw-tab-dns'); await wait(200); set('dns.local_domain', 'home.lan'); await wait(1000);
+      const b = [...document.querySelectorAll('.gw button')].find(x => x.textContent.startsWith('Review')); b.click(); await wait(900); }
+  }
+  if (demo === 'downafter') { click('#gw-tab-firewall'); await wait(300); click('[data-fk="ed:firewall.rules[1]"]'); await wait(100);
+    const i = document.querySelector('[data-path="firewall.rules[1].name"]'); i.value = 'Block guest to PS5 (edited)'; i.dispatchEvent(new Event('input', { bubbles: true })); await wait(300); down = true; $('downbox').checked = true; await wait(3500); }
+  if (demo === 'history') { click('#gw-tab-history'); await wait(400); click('#gw-panel button[aria-label^="Show differences"]'); await wait(700); }
+  if (demo === 'flow') {   // self-test of the whole apply / confirm / revert / timeout flow, result in #result
+    const out = [], ok = (n, c) => out.push((c ? 'PASS ' : 'FAIL ') + n), txt = () => document.body.innerText;
+    const setv = (path, val) => { const i = document.querySelector('[data-path="' + path + '"]'); i.value = val; i.dispatchEvent(new Event(i.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true })); };
+    const review = async () => { [...document.querySelectorAll('.gw-tabs button')].find(x => x.textContent.startsWith('Review')).click(); await wait(900); };
+    click('#gw-tab-dns'); await wait(300); setv('dns.local_domain', 'home.lan'); await wait(200);
+    ok('dirty indicator', txt().includes('Unsaved draft'));
+    await review(); ok('diff dialog lists change', document.querySelector('dialog').innerText.includes('dns.local_domain'));
+    const sel = document.querySelector('dialog select'); sel.value = '30'; document.querySelector('dialog input[type=text]').value = 'flow test';
+    [...document.querySelectorAll('dialog button')].find(x => x.textContent === 'Apply').click(); await wait(1500);
+    ok('pending banner shown', !document.querySelector('.gw-pend').hidden); ok('clock ticking', /^\d+:\d\d$/.test(document.querySelector('.gw-clock').textContent));
+    ok('draft not dirty after apply', txt().includes('No draft changes'));
+    click('.gw-pend .gw-primary'); await wait(1800);
+    ok('banner hidden after confirm', document.querySelector('.gw-pend').hidden); ok('confirmed has new domain', confirmed.dns.local_domain === 'home.lan');
+    setv('dns.local_domain', 'lab.lan'); await wait(200); await review();
+    document.querySelector('dialog input[type=text]').value = 'will time out'; [...document.querySelectorAll('dialog button')].find(x => x.textContent === 'Apply').click(); await wait(1500);
+    ok('second pending', !document.querySelector('.gw-pend').hidden);
+    await wait(26500);
+    ok('auto revert: banner hidden', document.querySelector('.gw-pend').hidden); ok('auto revert: confirmed unchanged', confirmed.dns.local_domain === 'home.lan');
+    ok('auto revert: draft back to confirmed', document.querySelector('[data-path="dns.local_domain"]').value === 'home.lan');
+    ok('history has reverted entry', history.some(h => h.state === 'reverted' && h.note === 'will time out'));
+    const pre = document.createElement('pre'); pre.id = 'result'; pre.textContent = out.join('\n'); document.body.append(pre);
+  }
+  if (demo === 'dhcp-error') { click('#gw-tab-dhcp'); await wait(300); click('[data-fk="add:dhcp.leases"]'); await wait(200);
+    const set = (path, val) => { const i = document.querySelector('[data-path="' + path + '"]'); i.value = val; i.dispatchEvent(new Event('input', { bubbles: true })); };
+    set('dhcp.leases[2].mac', MAC.ps5); set('dhcp.leases[2].ip', '10.78.0.10'); await wait(1400); }
+})();
+</script>
+</body></html>

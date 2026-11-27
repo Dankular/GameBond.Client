@@ -1,6 +1,7 @@
 package dashboard
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -43,5 +44,19 @@ func TestWidgetAssetsAndAuthentication(t *testing.T) {
 		if c, _ := do(t, "GET", base+"/api/widget-asset?name="+name, s.token, ""); c != 404 {
 			t.Fatal(name, c)
 		}
+	}
+}
+
+// The line tables and topology render N lines from status data: no per-slot labels.
+func TestWidgetHasNoHardcodedLineLabels(t *testing.T) {
+	for name, src := range map[string][]byte{"topology": widgetTopology, "html": widgetHTML} {
+		for _, banned := range []string{"slot === 0 ?", "slot === 1 ?", "' · Ethernet'", "' · Hotspot'", "issueCell('Link '+(i+1))", "'Link ' + (p.slot + 1)"} {
+			if bytes.Contains(src, []byte(banned)) {
+				t.Fatalf("%s still hardcodes %q", name, banned)
+			}
+		}
+	}
+	if !bytes.Contains(widgetTopology, []byte("lineTitle(p, i)")) || !bytes.Contains(widgetHTML, []byte("lineTitle(p,i)")) {
+		t.Fatal("line labels must come from status data via lineTitle")
 	}
 }

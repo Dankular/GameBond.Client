@@ -59,6 +59,9 @@ type Options struct {
 	ScanInventory func() (scanner.Inventory, error)
 	ScanProbe     scanner.Probe
 	Journal       *eventjournal.Journal
+	// Stack serves the read-only /api/stack/* and /api/l2/* views of the client's netstack
+	// (gvisorlink.StackView.API()). Nil answers 503 "stack view not attached".
+	Stack StackSource
 }
 
 // Server is a running dashboard.
@@ -97,6 +100,7 @@ func Start(o Options) (*Server, string, error) {
 	mux.HandleFunc("/api/status", s.guard(s.status))
 	mux.HandleFunc("/api/control", s.guard(s.control))
 	mux.HandleFunc("/api/links", s.guard(s.links))
+	mux.HandleFunc("/api/line-groups", s.guard(s.lineGroups))
 	mux.HandleFunc("/api/apps", s.guard(s.apps))
 	mux.HandleFunc("/api/app-policy", s.guard(s.appPolicy))
 	mux.HandleFunc("/api/lan-devices", s.guard(s.lanDevices))
@@ -119,6 +123,8 @@ func Start(o Options) (*Server, string, error) {
 	mux.HandleFunc("/api/events", s.guard(s.journalAPI))
 	mux.HandleFunc("/api/hardware", s.guard(s.hardware))
 	mux.HandleFunc("/api/log", s.guard(s.logLines))
+	s.registerStackAPI(mux)
+	s.registerGatewayAPI(mux)
 	s.srv = &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 190 * time.Second}
 	go s.srv.Serve(l)
 	return s, "http://" + l.Addr().String() + "/?t=" + s.token, nil
@@ -246,7 +252,7 @@ func (s *Server) links(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodGet:
-		reply(w, 200, map[string]any{"link_policies": cfg["link_policies"], "bind": cfg["bind"], "interface_names": cfg["interface_names"], "interface_indices": cfg["interface_indices"], "roles": linkpolicy.Roles})
+		reply(w, 200, map[string]any{"link_policies": cfg["link_policies"], "bind": cfg["bind"], "interface_names": cfg["interface_names"], "interface_indices": cfg["interface_indices"], "roles": linkpolicy.Roles, "gameplay_groups": cfg["gameplay_groups"], "bulk_groups": cfg["bulk_groups"], "parity_groups": cfg["parity_groups"]})
 	case http.MethodPut:
 		var raw json.RawMessage
 		if err := json.NewDecoder(io.LimitReader(r.Body, maxBody)).Decode(&raw); err != nil {
@@ -273,6 +279,19 @@ func (s *Server) links(w http.ResponseWriter, r *http.Request) {
 			}
 			if !enabled {
 				reply(w, 422, map[string]any{"error": "keep at least one selected link enabled"})
+				return
+			}
+		}
+		classes := map[string]any{}
+		for _, k := range classGroupKeys {
+			if v, ok := cfg[k]; ok {
+				classes[k] = v
+			}
+		}
+		if len(classes) > 0 {
+			cb, _ := json.Marshal(classes)
+			if _, err := ValidateClassGroups(cb, policies); err != nil {
+				reply(w, 422, map[string]any{"ok": false, "error": err.Error() + " (change the class groups first)"})
 				return
 			}
 		}

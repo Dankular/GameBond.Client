@@ -89,3 +89,34 @@ func TestL2BridgeDHCPSection(t *testing.T) {
 		}
 	}
 }
+
+func TestL2BridgeSegmentStateConfig(t *testing.T) {
+	c, err := parseL2Bridge(json.RawMessage(`{"enabled":true,"interface_name":"eth1"}`))
+	if err != nil || c.SegmentStatePush != nil || c.SegmentID != "home-lan" {
+		t.Fatalf("the pusher must default off and the segment to home-lan: %+v %v", c, err)
+	}
+	d, err := c.gvisorDHCP()
+	if err != nil || d == nil || d.RangeStart.IsValid() {
+		t.Fatalf("no dhcp section must still serve the exit delegation with the default range: %+v %v", d, err)
+	}
+	good := `{"enabled":true,"interface_name":"eth1","segment_id":"lab","segment_state_push":{"url":"https://cp.example/","token_file":"tok","interval_seconds":30},` +
+		`"dhcp":{"range_start":"10.78.0.100","range_end":"10.78.0.200","lease_seconds":3600}}`
+	c, err = parseL2Bridge(json.RawMessage(good))
+	if err != nil || c.SegmentID != "lab" || c.SegmentStatePush.IntervalSeconds != 30 {
+		t.Fatalf("valid section rejected: %v", err)
+	}
+	if d, err := c.gvisorDHCP(); err != nil || d.RangeStart.String() != "10.78.0.100" || d.RangeEnd.String() != "10.78.0.200" || d.LeaseSeconds != 3600 {
+		t.Fatalf("range not converted: %+v %v", d, err)
+	}
+	for _, bad := range []string{
+		`{"enabled":true,"interface_name":"e","segment_state_push":{"url":"ftp://x"}}`,
+		`{"enabled":true,"interface_name":"e","segment_state_push":{"url":"https://x","interval_seconds":-1}}`,
+		`{"enabled":true,"interface_name":"e","segment_state_push":{"url":"https://x","bogus":1}}`,
+		`{"enabled":true,"interface_name":"e","dhcp":{"range_start":"10.78.0.100"}}`,
+		`{"enabled":true,"interface_name":"e","dhcp":{"range_start":"10.78.0.100","range_end":"nope"}}`,
+	} {
+		if _, err := parseL2Bridge(json.RawMessage(bad)); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+}

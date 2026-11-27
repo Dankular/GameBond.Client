@@ -440,6 +440,13 @@ func (c *Client) buildStack(server netip.AddrPort, now time.Time, plainOnly bool
 	if err != nil {
 		return nil, err
 	}
+	apply := applyGroups
+	if cfg.GroupApplier != nil {
+		apply = cfg.GroupApplier
+	}
+	if err = apply(s, cfg.Groups, len(c.conns)); err != nil {
+		return nil, err
+	}
 	s.EnableFailover(cfg.Failover)
 	s.SetFlowPinning(cfg.FlowPinning)
 	s.SetStripeAbove(cfg.StripeAbove)

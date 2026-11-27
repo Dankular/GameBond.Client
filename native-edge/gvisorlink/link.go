@@ -49,30 +49,41 @@ var (
 // Link carries packets between the native client netstack and the exit's
 // gVisor gateway. Ethernet bridge frames share the same bonded transport.
 type Link struct {
-	mu         sync.Mutex
-	stack      *stack.Stack
-	app        *channel.Endpoint
-	bond       *channel.Endpoint
-	cancel     context.CancelFunc
-	done       sync.WaitGroup
-	send       func(bond.QueuedPacket) bool
-	deliverIP  func([]byte)
-	clientIP   netip.Addr
-	active     bool
-	clientAddr netip.Prefix
-	exitAddr   netip.Addr
-	mtu        uint16
-	routes     []string
-	flows      map[string]flowMetadata
-	dhcpCfg    *DHCPConfig
-	dhcp       *lan.DHCPServer
-	lan        *channel.Endpoint
-	dhcpEP     tcpip.Endpoint
-	dnsEP      tcpip.Endpoint
-	dnsUpstream []netip.Addr
-	delegation string // the provisioned client hosts and DNS the current DHCP server was built from
-	lanWrite   func([]byte)
-	lanAddr    tcpip.Address
+	mu          sync.Mutex
+	stack       *stack.Stack
+	app         *channel.Endpoint
+	bond        *channel.Endpoint
+	cancel      context.CancelFunc
+	done        sync.WaitGroup
+	send        func(bond.QueuedPacket) bool
+	deliverIP   func([]byte)
+	clientIP    netip.Addr
+	active      bool
+	clientAddr  netip.Prefix
+	exitAddr    netip.Addr
+	mtu         uint16
+	routes      []string
+	flows       map[string]flowMetadata
+	dhcpCfg     *DHCPConfig
+	dhcp        *lan.DHCPServer
+	lan         *channel.Endpoint
+	dhcpEP      tcpip.Endpoint
+	dnsEP       tcpip.Endpoint
+	dnsUpstream []netip.Addr // provisioned or configured upstreams (gateway-config may override, see dnsapplier.go)
+	delegation  string       // the provisioned client hosts and DNS the current DHCP server was built from
+	prov        *bond.GatewayProvisioning
+	fixedRoutes []tcpip.Route  // app and provisioned routes; the LAN host routes and the default route are added around them
+	hostRoutes  []netip.Prefix // reserved devices and the dynamic range, routed out of the virtual LAN NIC
+	gwDHCP      *dhcpOverride  // gateway-config DHCP settings (highest precedence), nil when none
+	gwDNS       *dnsOverride   // gateway-config DNS settings, nil when none
+	dns         dnsState       // atomically swapped local DNS table and DHCP-derived names
+	lanWrite    func([]byte)
+	lanAddr     tcpip.Address
+	counters    *lan.LocalCounters
+	tracker     flowTracker // observable per-flow table behind the admin StackView (own lock)
+	viewOnce    sync.Once
+	view        *StackView
+	eth         ethStats // EtherTypes the stack cannot handle, per NIC (own locks)
 }
 
 type flowMetadata struct {
@@ -127,15 +138,25 @@ func New(options Options) (*Link, error) {
 		s.Close()
 		return nil, fmt.Errorf("gvisorlink: configure app neighbor: %s", err)
 	}
+	var counters *lan.LocalCounters
 	if options.DHCP != nil {
 		if err := options.DHCP.Validate(); err != nil {
 			s.Close()
 			return nil, err
 		}
+		if options.DHCP.Counters == nil {
+			options.DHCP.Counters = lan.NewLocalCounters(options.DHCP.Logf)
+		}
+		counters = options.DHCP.Counters
+		options.DHCP.leases = lan.OpenPoolLeaseTable(options.DHCP.LeaseFile)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	l := &Link{dhcpCfg: options.DHCP, stack: s, app: app, bond: bondEP, cancel: cancel, send: options.Send, deliverIP: options.DeliverIP,
-		clientIP: options.ClientIP, flows: make(map[string]flowMetadata)}
+		clientIP: options.ClientIP, flows: make(map[string]flowMetadata), counters: counters}
+	l.dns.table.Store(&dnsTable{})
+	if options.DHCP != nil {
+		options.DHCP.onLease, options.DHCP.onRelease = l.dns.noteLease, l.dns.dropLease
+	}
 	l.done.Add(2)
 	go l.pumpBond(ctx)
 	go l.pumpClient(ctx)
@@ -155,7 +176,7 @@ func New(options Options) (*Link, error) {
 // the source becomes the client's bond address (the address of the NIC the packet leaves through).
 // gVisor's connection tracking reverses the translation for the replies, so the exit only ever sees
 // the segment address and needs no knowledge of the application side.
-func installMasquerade(s *stack.Stack, client netip.Addr) error {
+func defaultNATTable(client netip.Addr) stack.Table {
 	accept := func() stack.Rule {
 		return stack.Rule{Filter: stack.EmptyFilter4(), Target: &stack.AcceptTarget{NetworkProtocol: ipv4.ProtocolNumber}}
 	}
@@ -176,7 +197,12 @@ func installMasquerade(s *stack.Stack, client netip.Addr) error {
 	table.BuiltinChains[stack.Input], table.Underflows[stack.Input] = 1, 1
 	table.BuiltinChains[stack.Output], table.Underflows[stack.Output] = 2, 2
 	table.BuiltinChains[stack.Postrouting], table.Underflows[stack.Postrouting] = 3, 3+len(masquerade)
-	s.IPTables().ForceReplaceTable(stack.NATID, table, false)
+	return table
+}
+
+// installMasquerade installs defaultNATTable, the behaviour of a link without gateway-config.
+func installMasquerade(s *stack.Stack, client netip.Addr) error {
+	s.IPTables().ForceReplaceTable(stack.NATID, defaultNATTable(client), false)
 	return nil
 }
 
@@ -186,6 +212,14 @@ func installMasquerade(s *stack.Stack, client netip.Addr) error {
 func (l *Link) Configure(p *bond.GatewayProvisioning) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	return l.configureLocked(p, false, false)
+}
+
+// configureLocked is Configure with l.mu held. force rebuilds even when nothing in the provisioning
+// changed (a gateway-config DHCP change that turns the local server on or off). strict makes a
+// gateway-config DHCP override that cannot be honoured an error; otherwise it is logged and ignored,
+// because a provisioning must never fail on account of an optional override.
+func (l *Link) configureLocked(p *bond.GatewayProvisioning, force, strict bool) error {
 	if p == nil || p.Mode == bond.GatewayDisabled {
 		if l.active {
 			if l.clientAddr.IsValid() {
@@ -195,10 +229,11 @@ func (l *Link) Configure(p *bond.GatewayProvisioning) error {
 		}
 		l.removeLANAddress()
 		l.active = false
-		l.dhcp = nil
+		l.dhcp, l.prov = nil, nil
 		l.clientAddr, l.exitAddr, l.mtu = netip.Prefix{}, netip.Addr{}, 0
 		l.routes = nil
 		l.bond.SetMTU(9000)
+		l.rebuildDNSLocked()
 		return nil
 	}
 	if err := p.Validate(); err != nil {
@@ -210,10 +245,16 @@ func (l *Link) Configure(p *bond.GatewayProvisioning) error {
 		return errInvalidConfig
 	}
 	delegation := fmt.Sprint(p.ClientHosts, p.ClientDNS)
-	if l.active && l.clientAddr == client && l.exitAddr == exit && l.mtu == p.Link.MTU && slices.Equal(l.routes, p.Routes) && l.delegation == delegation {
+	if !force && l.active && l.clientAddr == client && l.exitAddr == exit && l.mtu == p.Link.MTU && slices.Equal(l.routes, p.Routes) && l.delegation == delegation {
 		return nil
 	}
-	dhcpServer, upstream, hosts, err := buildDHCP(l.dhcpCfg, p, client, exit)
+	dhcpServer, upstream, hosts, err := buildDHCP(l.dhcpCfg, p, client, exit, l.gwDHCP)
+	if err != nil && l.gwDHCP != nil && !strict {
+		if l.dhcpCfg != nil && l.dhcpCfg.Logf != nil {
+			l.dhcpCfg.Logf("dhcp: gateway-config DHCP settings ignored, they do not fit the provisioned subnet: %v", err)
+		}
+		dhcpServer, upstream, hosts, err = buildDHCP(l.dhcpCfg, p, client, exit, nil)
+	}
 	if err != nil {
 		return err
 	}
@@ -233,7 +274,7 @@ func (l *Link) Configure(p *bond.GatewayProvisioning) error {
 		_ = l.stack.RemoveAddress(bondNIC, protocolAddress.AddressWithPrefix.Address)
 		return fmt.Errorf("gvisorlink: configure app route: %s", err)
 	}
-	routeTable := []tcpip.Route{
+	fixed := []tcpip.Route{
 		{Destination: appSubnet, NIC: appNIC},
 	}
 	for _, route := range p.Routes {
@@ -243,28 +284,38 @@ func (l *Link) Configure(p *bond.GatewayProvisioning) error {
 			_ = l.stack.RemoveAddress(bondNIC, protocolAddress.AddressWithPrefix.Address)
 			return fmt.Errorf("gvisorlink: configure provisioned route %s: %s", route, subnetErr)
 		}
-		routeTable = append(routeTable, tcpip.Route{Destination: subnet, Gateway: tcpip.AddrFrom4(exit.As4()), NIC: bondNIC})
+		fixed = append(fixed, tcpip.Route{Destination: subnet, Gateway: tcpip.AddrFrom4(exit.As4()), NIC: bondNIC})
 	}
-	// Replies to the bridged devices (DNS) leave through the virtual LAN NIC, not toward the exit.
-	for _, h := range hosts {
-		host, hostErr := tcpip.NewSubnet(tcpip.AddrFrom4(h.As4()), appMask)
-		if hostErr == nil {
-			routeTable = append(routeTable, tcpip.Route{Destination: host, NIC: lanNIC})
-		}
-	}
-	routeTable = append(routeTable, tcpip.Route{Destination: header.IPv4EmptySubnet, Gateway: tcpip.AddrFrom4(exit.As4()), NIC: bondNIC})
 	if dhcpServer != nil {
 		if err := l.addLANAddress(protocolAddress); err != nil {
 			_ = l.stack.RemoveAddress(bondNIC, protocolAddress.AddressWithPrefix.Address)
 			return err
 		}
 	}
-	l.stack.SetRouteTable(routeTable)
+	l.fixedRoutes, l.hostRoutes = fixed, hosts
+	l.stack.SetRouteTable(composeRoutes(fixed, hosts, exit))
 	l.bond.SetMTU(uint32(p.Link.MTU))
 	l.clientAddr, l.exitAddr, l.mtu, l.active = client, exit, p.Link.MTU, true
 	l.dhcp, l.delegation, l.dnsUpstream = dhcpServer, delegation, upstream
+	cp := *p
+	l.prov = &cp
 	l.routes = append(l.routes[:0], p.Routes...)
+	l.rebuildDNSLocked()
+	l.syncSegStateLocked()
 	return nil
+}
+
+// composeRoutes is the stack's route table: the fixed routes, then the bridged devices (replies to
+// them leave through the virtual LAN NIC, not toward the exit), then the default route to the exit.
+func composeRoutes(fixed []tcpip.Route, hosts []netip.Prefix, exit netip.Addr) []tcpip.Route {
+	table := append(make([]tcpip.Route, 0, len(fixed)+len(hosts)+1), fixed...)
+	for _, h := range hosts {
+		host, err := tcpip.NewSubnet(tcpip.AddrFrom4(h.Masked().Addr().As4()), tcpip.MaskFromBytes(netipPrefixMask(h)))
+		if err == nil {
+			table = append(table, tcpip.Route{Destination: host, NIC: lanNIC})
+		}
+	}
+	return append(table, tcpip.Route{Destination: header.IPv4EmptySubnet, Gateway: tcpip.AddrFrom4(exit.As4()), NIC: bondNIC})
 }
 
 func netipPrefixMask(prefix netip.Prefix) []byte {
@@ -280,6 +331,9 @@ func netipPrefixMask(prefix netip.Prefix) []byte {
 	}
 	return mask
 }
+
+// Counters exposes the local-frame and DHCP counters (nil when DHCP is not configured).
+func (l *Link) Counters() *lan.LocalCounters { return l.counters }
 
 // Active reports whether an authenticated provisioning currently enables the link.
 func (l *Link) Active() bool {
@@ -332,7 +386,9 @@ func (l *Link) ForwardIP(q bond.QueuedPacket) bool {
 	binary.BigEndian.PutUint16(frame[12:14], 0x0800)
 	copy(frame[ethernetHeaderSize:], payload)
 	l.mu.Unlock()
+	l.tracker.noteUp(info, payload, time.Now())
 	pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(frame)})
+	l.eth.noteFrame(appNIC, false, frame)
 	l.app.InjectInbound(0, pkt)
 	pkt.DecRef()
 	return true
@@ -363,6 +419,7 @@ func (l *Link) ReceiveEthernet(frame []byte) bool {
 		return false
 	}
 	pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(append([]byte(nil), frame...))})
+	l.eth.noteFrame(bondNIC, false, frame)
 	l.bond.InjectInbound(0, pkt)
 	pkt.DecRef()
 	l.mu.Lock()
@@ -397,6 +454,7 @@ func (l *Link) pumpBond(ctx context.Context) {
 		frame := append([]byte(nil), view.AsSlice()...)
 		view.Release()
 		pkt.DecRef()
+		l.eth.noteFrame(bondNIC, true, frame)
 		if len(frame) < ethernetHeaderSize {
 			continue
 		}
@@ -423,7 +481,9 @@ func (l *Link) pumpClient(ctx context.Context) {
 		frame := append([]byte(nil), view.AsSlice()...)
 		view.Release()
 		pkt.DecRef()
+		l.eth.noteFrame(appNIC, true, frame)
 		if ip := ethernetIPv4Payload(frame); ip != nil {
+			l.tracker.noteDown(ip, time.Now())
 			l.deliverIP(ip)
 		}
 	}

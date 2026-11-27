@@ -31,11 +31,16 @@ type Config struct {
 	// Available parks initially offline slots; nil means all are available.
 	Available []bool
 	// Policies has one entry per uplink; nil means no LINK_POLICY is sent.
-	Policies    []bond.PathPolicy
-	MTU         int  // 0 means 1400
-	Discover    bool // per-path MTU discovery
-	Failover    bool // suspect-path tracking and replay
-	FlowPinning bool // pin bulk flows to one path with fast reroute
+	Policies []bond.PathPolicy
+	// Groups places uplinks into scheduling groups and binds traffic classes to them
+	// (client side only). Zero value keeps today's role-based behaviour.
+	Groups GroupConfig
+	// GroupApplier overrides how Groups reach the sender (tests); nil uses the sender's own methods.
+	GroupApplier func(sender any, g GroupConfig, uplinks int) error
+	MTU          int  // 0 means 1400
+	Discover     bool // per-path MTU discovery
+	Failover     bool // suspect-path tracking and replay
+	FlowPinning  bool // pin bulk flows to one path with fast reroute
 	// StripeAbove is the sustained Mbit/s above which a bulk flow is striped, not duplicated.
 	StripeAbove float64
 	CoDel       bool // per-flow CoDel with ECN marking on the bulk queue

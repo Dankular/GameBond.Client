@@ -9,6 +9,30 @@ function element(tag, text, attributes = {}) {
   for (const [key, value] of Object.entries(attributes)) el.setAttribute(key, value);
   return el;
 }
+// Line identity comes from status data: the configured adapter name, else "Line N" (slot + 1).
+function lineLabel(p, i) {
+  const name = String(p?.name || '').trim();
+  return name || 'Line ' + ((Number.isInteger(p?.slot) ? p.slot : i) + 1);
+}
+// Badges for a line: role when not primary, always-copy, and its groups.
+function lineBadges(p) {
+  const out = [];
+  if (p?.role && p.role !== 'primary') out.push(p.role);
+  if (p?.always_copy) out.push('copy');
+  for (const g of p?.groups || []) out.push('G' + g);
+  return out;
+}
+function lineTitle(p, i) { const badges = lineBadges(p).filter(x => !/^G\d+$/.test(x)); return lineLabel(p, i) + (badges.length ? ' · ' + badges.join(' · ') : ''); }
+function groupList(text, label) {
+  const parts = String(text).split(/[\s,]+/).filter(Boolean), out = [];
+  for (const part of parts) {
+    const n = Number(part);
+    if (!Number.isInteger(n) || n < 0 || n > 31) throw new Error(label + ': groups are whole numbers from 0 to 31');
+    if (out.includes(n)) throw new Error(label + ': group ' + n + ' is listed twice');
+    out.push(n);
+  }
+  return out;
+}
 function field(label, control, container) {
   const name = element('label', label);
   if (control.id) name.htmlFor = control.id;
@@ -42,24 +66,35 @@ function numberValue(el, label, integer = false) {
 // Per-link form: display caps in decimal GB, save validated integer byte caps.
 $('linkconfig').hidden = true;
 const linkForms = element('div'); $('linkconfig').before(linkForms);
-let storedPolicies = {}, linkEditors = [];
+let storedPolicies = {}, linkEditors = [], classEditors = {};
 $('linklimits').onclick = async () => {
   try {
     const d = await api('links'); storedPolicies = d.link_policies || {}; linkEditors = []; linkForms.replaceChildren();
-    for (let slot = 0; slot < (d.interface_indices || []).length; slot++) {
-      const key = String(d.interface_indices[slot]), p = { role: 'primary', upload_mbps: 0, download_mbps: 0, daily_bytes: 0, monthly_bytes: 0, reset_day: 1, overlimit: 'stop', overlimit_mbps: .2, ...storedPolicies[key] };
-      const group = element('fieldset'), legend = element('legend', d.interface_names?.[slot] || 'Adapter ' + key), fields = element('div'); fields.className = 'fields'; group.append(legend, fields);
+    const lineCount = Math.min(8, Math.max((d.interface_indices || []).length, (d.bind || []).length, (d.interface_names || []).length));
+    for (let slot = 0; slot < lineCount; slot++) {
+      const key = String(d.interface_indices?.[slot] || slot), p = { role: 'primary', upload_mbps: 0, download_mbps: 0, daily_bytes: 0, monthly_bytes: 0, reset_day: 1, overlimit: 'stop', overlimit_mbps: .2, ...storedPolicies[key] };
+      const group = element('fieldset'), legend = element('legend', (d.interface_names?.[slot] || 'Line ' + (slot + 1)) + ' (policy ' + key + ')'), fields = element('div'); fields.className = 'fields'; group.append(legend, fields);
       const usage = current.link_usage?.[key];
       if (usage) group.append(element('p', 'Today ' + bytes(usage.daily_bytes) + ' · Billing cycle ' + bytes(usage.monthly_bytes), { class: 'help' }));
       const editors = {};
-      for (const [name, label] of [['role', 'Role'], ['upload_mbps', 'Upload limit (Mbps)'], ['download_mbps', 'Download limit (Mbps)'], ['daily_bytes', 'Daily cap (GB)'], ['monthly_bytes', 'Monthly cap (GB)'], ['reset_day', 'Billing reset day'], ['overlimit', 'At cap'], ['overlimit_mbps', 'Overlimit speed (Mbps)']]) {
+      for (const [name, label] of [['role', 'Role'], ['upload_mbps', 'Upload limit (Mbps)'], ['download_mbps', 'Download limit (Mbps)'], ['note', 'Note'], ['groups', 'Groups (numbers 0-31, e.g. 0, 1)'], ['always_copy', 'Always carry a copy'], ['daily_bytes', 'Daily cap (GB)'], ['monthly_bytes', 'Monthly cap (GB)'], ['reset_day', 'Billing reset day'], ['overlimit', 'At cap'], ['overlimit_mbps', 'Overlimit speed (Mbps)']]) {
         let editor;
         if (name === 'role') editor = select(['primary', 'secondary', 'backup', 'never'], p[name], label);
         else if (name === 'overlimit') editor = select(['stop', 'throttle'], p[name], label);
+        else if (name === 'note') editor = input('text', p.note || '', label, { maxlength: 200 });
+        else if (name === 'groups') editor = input('text', (p.groups || []).join(', '), label);
+        else if (name === 'always_copy') { editor = input('checkbox', '', label); editor.checked = !!p.always_copy; }
         else editor = input('number', name.endsWith('_bytes') ? p[name] / 1e9 : p[name], label, { min: name === 'reset_day' ? 1 : 0, max: name.endsWith('_bytes') ? 1e7 : name === 'reset_day' ? 31 : 10000, step: name === 'reset_day' ? 1 : .001 });
         editors[name] = field(label, editor, fields);
       }
       linkEditors.push({ key, editors }); linkForms.append(group);
+    }
+    classEditors = {};
+    if (linkEditors.length) {
+      const classGroup = element('fieldset'), classFields = element('div'); classFields.className = 'fields'; classGroup.append(element('legend', 'Traffic classes by group'), classFields);
+      for (const [name, label] of [['gameplay_groups', 'Gameplay rides groups'], ['bulk_groups', 'Bulk stripes over groups'], ['parity_groups', 'Parity rides groups (empty = bulk)']]) classEditors[name] = field(label, input('text', (d[name] || []).join(', '), label), classFields);
+      classGroup.append(element('p', 'Empty lists keep role-based behaviour. A class can only use a group some line belongs to.', { class: 'help' }));
+      linkForms.append(classGroup);
     }
     if (!linkEditors.length) linkForms.append(element('p', 'Choose a network before setting link limits.'));
     linkForms.append(element('p', '0 means no configured limit. GB = 1,000,000,000 bytes. Usage includes copies and repairs. Save and reconnect to apply.', { class: 'help' }));
@@ -72,11 +107,22 @@ $('savelinks').onclick = async () => {
     const policies = { ...storedPolicies };
     for (const { key, editors } of linkEditors) {
       const p = {};
-      for (const [name, editor] of Object.entries(editors)) p[name] = editor.tagName === 'SELECT' ? editor.value : numberValue(editor, name, name === 'reset_day');
+      for (const [name, editor] of Object.entries(editors)) {
+        if (name === 'note') p.note = editor.value.trim();
+        else if (name === 'groups') p.groups = groupList(editor.value, 'Line ' + key);
+        else if (name === 'always_copy') p.always_copy = editor.checked;
+        else p[name] = editor.tagName === 'SELECT' ? editor.value : numberValue(editor, name, name === 'reset_day');
+      }
+      if (!p.note) delete p.note;
+      if (!p.groups.length) delete p.groups;
+      if (!p.always_copy) delete p.always_copy;
       p.daily_bytes = Math.round(p.daily_bytes * 1e9); p.monthly_bytes = Math.round(p.monthly_bytes * 1e9); policies[key] = p;
     }
     if (linkEditors.length && linkEditors.every(({ key }) => policies[key].role === 'never')) throw new Error('Keep at least one selected link enabled');
-    await api('links', 'PUT', policies); $('linkmsg').textContent = 'Saved; reconnect to apply.';
+    const classes = {};
+    for (const [name, editor] of Object.entries(classEditors)) classes[name] = groupList(editor.value, name);
+    if (Object.keys(classEditors).length) await api('line-groups', 'PUT', { link_policies: policies, ...classes }); else await api('links', 'PUT', policies);
+    $('linkmsg').textContent = 'Saved; reconnect to apply.';
   } catch (e) { $('linkmsg').textContent = e.message; }
 };
 
@@ -235,14 +281,14 @@ for (const [v, t] of [['closed', 'Closed: only devices I have added'], ['ask', '
 const accessBody = element('div'), accessMsg = element('p', '', { role: 'status' });
 accessDialog.append(accessMode, accessBody, accessMsg);
 let accessState = { mode: 'closed', accepted: [], blocked: [], pending: [] };
-const accessLabel = e => (e.name || e.hostname || 'Unknown device') + ' � ' + e.mac;
+const accessLabel = e => (e.name || e.hostname || 'Unknown device') + ' · ' + e.mac;
 async function accessCall(body) {
   try { accessState = await api('lan-access', 'POST', body); accessMsg.textContent = ''; } catch (e) { accessMsg.textContent = e.message; }
   renderAccess();
 }
 function accessRow(e, buttons) {
   const row = element('div'); row.className = 'accessrow';
-  const label = element('span', accessLabel(e) + (e.ip ? ' � ' + e.ip : '') + (e.attempts ? ' � ' + e.attempts + ' request' + (e.attempts > 1 ? 's' : '') : '')); label.className = 'grow';
+  const label = element('span', accessLabel(e) + (e.ip ? ' · ' + e.ip : '') + (e.attempts ? ' · ' + e.attempts + ' request' + (e.attempts > 1 ? 's' : '') : '')); label.className = 'grow';
   row.append(label, ...buttons.map(([text, act]) => action(text, () => accessCall({ action: act, mac: e.mac, name: e.name || e.hostname || '' })))); return row;
 }
 function renderAccess() {

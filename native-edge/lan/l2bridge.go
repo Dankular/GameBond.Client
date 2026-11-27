@@ -47,7 +47,16 @@ type L2Bridge struct {
 	local                            atomic.Pointer[LocalHandler]
 	localHandled                     atomic.Uint64
 	echoDrops                        atomic.Uint64
+	counters                         atomic.Pointer[LocalCounters]
+
+	localReply atomic.Uint64
+	macMu      sync.Mutex
+	macs  map[[6]byte]*macStat // per-MAC activity of the devices behind the adapter (bounded by maxMACStats)
 }
+
+// SetLocalCounters attaches the counters the local handler fills, so the bridge stats show frames
+// that were handled locally and not answered, and DHCP message counts.
+func (b *L2Bridge) SetLocalCounters(c *LocalCounters) { b.counters.Store(c) }
 
 // LocalHandler answers a frame the device sent without forwarding it to the bond. It returns the
 // reply frame (nil for none) and whether it consumed the frame.
@@ -108,11 +117,15 @@ func (b *L2Bridge) ToAdapter(frame []byte) {
 		b.trace.note("local-reply-write-error", frame)
 		return
 	}
+	b.localReply.Add(1)
 	b.trace.note("local-reply", frame)
 }
 
 // FromAdapter handles one frame the device sent.
 func (b *L2Bridge) FromAdapter(frame []byte) {
+	if len(frame) >= 12 {
+		b.noteMAC(frame[6:12], len(frame), true)
+	}
 	if h := b.local.Load(); h != nil {
 		if reply, handled := (*h)(frame); handled {
 			b.localHandled.Add(1)
@@ -120,7 +133,9 @@ func (b *L2Bridge) FromAdapter(frame []byte) {
 			if len(reply) > 0 {
 				if err := b.io.Write(padWire(reply)); err != nil {
 					b.writeErr.Add(1)
-				}
+				} else {
+						b.localReply.Add(1)
+					}
 			}
 			return
 		}
@@ -255,6 +270,9 @@ func (b *L2Bridge) Deliver(payload []byte) bool {
 			continue
 		}
 		b.fromTunnel.Add(1)
+		if len(frame) >= 6 && frame[0]&1 == 0 {
+			b.noteMAC(frame[0:6], len(frame), false)
+		}
 		b.trace.note("down", frame)
 	}
 	return true
@@ -308,6 +326,11 @@ func (b *L2Bridge) Stats() map[string]any {
 		"drop_other": st.DropOther, "drop_bpdu_guard": st.DropBPDUGuard, "drop_vlan": st.DropVLAN, "drop_ra_guard": st.DropRAGuard,
 		"drop_source_guard": st.DropSourceGuard, "drop_copp": st.DropCoPP, "drop_unauthorized": st.DropUnauthorized, "drop_rstp": st.DropRSTP,
 		"bpdu_guards": st.BPDUGuards, "loop_holds": st.LoopHolds, "multicast_groups": st.MulticastGroups, "multicast_members": st.MulticastMembers,
+	}
+	if c := b.counters.Load(); c != nil {
+		for k, v := range c.Snapshot() {
+			m[k] = v
+		}
 	}
 	for k, v := range b.trace.snapshot() {
 		m[k] = v

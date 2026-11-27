@@ -151,15 +151,6 @@ func TestFixedReservationOfferAndAckThroughGVisor(t *testing.T) {
 	}
 }
 
-func TestUnreservedDeviceGetsNoAddress(t *testing.T) {
-	l := newDHCPLink(t)
-	provision(t, l.Link)
-	other := [6]byte{0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xee}
-	if reply, consumed := l.exchange(t, dhcpRequest(other, 1, netip.Addr{}, netip.Addr{})); !consumed || reply != nil {
-		t.Fatalf("an unreserved device must be consumed without an offer, got consumed=%v reply=%v", consumed, reply != nil)
-	}
-}
-
 func TestSpoofedChaddrIsDropped(t *testing.T) {
 	l := newDHCPLink(t)
 	provision(t, l.Link)

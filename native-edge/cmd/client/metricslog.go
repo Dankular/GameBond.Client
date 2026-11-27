@@ -60,6 +60,7 @@ var budgetKeys = []string{"rate_mbps", "delivery_rate_mbps", "max_rate_mbps", "q
 func metricsSample(s client.Snapshot, now time.Time, alarms []bond.Alarm) metricsRecord {
 	quality, _ := s.QoS["path_quality"].([]bond.PathQuality)
 	rec := metricsRecord{T: float64(now.UnixNano()) / 1e9, Ready: s.Ready, Reorder: s.Reorder, Send: s.Sender, Receive: s.Receiver, Queue: s.Queue, Alarms: alarms}
+	aligned := pathQualities(s.Paths, quality)
 	for i, p := range s.Paths {
 		row := pathMetrics{Slot: p.Local, Ready: p.Ready, Suspect: p.Suspect, RTTMS: p.RTTMilliseconds, JitterMS: p.JitterMilliseconds,
 			WireTX: p.WireTX, WireRX: p.WireRX, BFDState: p.BFD["state"], BFDDowns: p.BFD["downs"], Budget: map[string]any{}}
@@ -68,8 +69,8 @@ func metricsSample(s client.Snapshot, now time.Time, alarms []bond.Alarm) metric
 				row.Budget[k] = v
 			}
 		}
-		if i < len(quality) {
-			row.FeedbackTimeout, row.Loss = quality[i].FeedbackTimeoutRatio, quality[i].Loss
+		if q := aligned[i]; q != nil {
+			row.FeedbackTimeout, row.Loss = q.FeedbackTimeoutRatio, q.Loss
 		}
 		rec.Paths = append(rec.Paths, row)
 	}

@@ -12,7 +12,9 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
+	"unicode"
 
 	"gamebond.local/nativeedge/status"
 )
@@ -30,6 +32,64 @@ type Policy struct {
 	ResetDay      int     `json:"reset_day"`
 	Overlimit     string  `json:"overlimit"`
 	OverlimitMbps float64 `json:"overlimit_mbps"`
+	// Note is a free admin label for the line. Client side only.
+	Note string `json:"note,omitempty"`
+	// Groups and AlwaysCopy are client-side scheduling hints (never on the wire; the
+	// policy frame stays 26 bytes). Groups is a bitmask of group numbers 0..31.
+	Groups     GroupSet `json:"groups,omitempty"`
+	AlwaysCopy bool     `json:"always_copy,omitempty"`
+}
+
+// MaxNote bounds the per-line note.
+const MaxNote = 200
+
+// GroupSet is a set of group numbers 0..31 held as a bitmask so Policy stays comparable.
+// It marshals as a sorted JSON list of numbers.
+type GroupSet uint32
+
+// Has reports whether group g is in the set.
+func (g GroupSet) Has(n int) bool { return n >= 0 && n < 32 && g&(1<<uint(n)) != 0 }
+
+// List returns the members in ascending order.
+func (g GroupSet) List() []int {
+	out := []int{}
+	for n := 0; n < 32; n++ {
+		if g.Has(n) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// GroupsOf builds a set, rejecting numbers outside 0..31.
+func GroupsOf(numbers ...int) (GroupSet, error) {
+	var g GroupSet
+	for _, n := range numbers {
+		if n < 0 || n > 31 {
+			return 0, fmt.Errorf("%w: group %d outside 0..31", ErrInvalid, n)
+		}
+		g |= 1 << uint(n)
+	}
+	return g, nil
+}
+
+func (g GroupSet) MarshalJSON() ([]byte, error) { return json.Marshal(g.List()) }
+
+func (g *GroupSet) UnmarshalJSON(raw []byte) error {
+	var numbers []float64
+	if err := json.Unmarshal(raw, &numbers); err != nil {
+		return fmt.Errorf("%w: groups must be a list of numbers 0..31", ErrInvalid)
+	}
+	ints := make([]int, len(numbers))
+	for i, n := range numbers {
+		if n != math.Trunc(n) {
+			return fmt.Errorf("%w: group %v is not an integer", ErrInvalid, n)
+		}
+		ints[i] = int(n)
+	}
+	set, err := GroupsOf(ints...)
+	*g = set
+	return err
 }
 
 // Default fills the Python dataclass defaults for unset fields.
@@ -57,6 +117,9 @@ func (p Policy) Validate() error {
 	}
 	if p.ResetDay < 1 || p.ResetDay > 31 {
 		return fmt.Errorf("%w: billing reset day", ErrInvalid)
+	}
+	if len(p.Note) > MaxNote || strings.ContainsFunc(p.Note, unicode.IsControl) {
+		return fmt.Errorf("%w: note must be plain text up to %d characters", ErrInvalid, MaxNote)
 	}
 	if p.Overlimit != "stop" && p.Overlimit != "throttle" {
 		return fmt.Errorf("%w: overlimit behaviour", ErrInvalid)
@@ -246,7 +309,7 @@ func (p *Policy) UnmarshalJSON(raw []byte) error {
 	}
 	for key := range fields {
 		switch key {
-		case "role", "upload_mbps", "download_mbps", "daily_bytes", "monthly_bytes", "reset_day", "overlimit", "overlimit_mbps":
+		case "role", "upload_mbps", "download_mbps", "daily_bytes", "monthly_bytes", "reset_day", "overlimit", "overlimit_mbps", "note", "groups", "always_copy":
 		default:
 			return fmt.Errorf("%w: unknown link policy field %s", ErrInvalid, key)
 		}
