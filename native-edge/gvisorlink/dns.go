@@ -162,6 +162,7 @@ func arpForClient(frame []byte, client netip.Addr) bool {
 }
 
 func (l *Link) injectLAN(frame []byte) {
+	frame = untagPriority(frame)
 	pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(append([]byte(nil), frame...))})
 	l.eth.noteFrame(lanNIC, false, frame)
 	l.lan.InjectInbound(0, pkt)

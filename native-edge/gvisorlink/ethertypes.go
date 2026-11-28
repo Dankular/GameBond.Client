@@ -236,3 +236,23 @@ func (e *ethStats) snapshot() (map[string][]EtherTypeRow, map[string]map[string]
 	}
 	return types, icmp
 }
+
+// untagPriority returns frame without its 802.1Q header when it is priority-tagged: VLAN ID 0 carries only
+// an 802.1p priority and IEEE 802.1Q requires receivers to treat the frame as untagged. The channel endpoint
+// does not strip tags, so without this the stack drops such an IPv4 or ARP frame as unknown_l3_protocol.
+// Frames with a real VLAN ID, or tagged with anything but IPv4/ARP inside, are returned unchanged.
+func untagPriority(frame []byte) []byte {
+	if len(frame) < ethernetHeaderSize+4 || binary.BigEndian.Uint16(frame[12:14]) != 0x8100 {
+		return frame
+	}
+	if binary.BigEndian.Uint16(frame[14:16])&0x0fff != 0 {
+		return frame
+	}
+	if inner := binary.BigEndian.Uint16(frame[16:18]); inner != etherIPv4 && inner != etherARP {
+		return frame
+	}
+	out := make([]byte, len(frame)-4)
+	copy(out[:12], frame[:12])
+	copy(out[12:], frame[16:])
+	return out
+}

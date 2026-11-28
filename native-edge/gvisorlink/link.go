@@ -418,8 +418,9 @@ func (l *Link) ReceiveEthernet(frame []byte) bool {
 	if !active {
 		return false
 	}
-	pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(append([]byte(nil), frame...))})
-	l.eth.noteFrame(bondNIC, false, frame)
+	inject := untagPriority(frame)
+	pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(append([]byte(nil), inject...))})
+	l.eth.noteFrame(bondNIC, false, inject)
 	l.bond.InjectInbound(0, pkt)
 	pkt.DecRef()
 	l.mu.Lock()
