@@ -9,8 +9,11 @@ $root = Split-Path -Parent $PSScriptRoot
 # started from a normal shell loses DHCP and unicast for every LAN device. Re-run elevated (UAC).
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrator')
 if (-not $isAdmin) {
+  # Never re-launch more than once: if the elevated copy still is not admin (UAC suppressed or
+  # unavailable), stop instead of recursing.
+  if ($env:GAMEBOND_ELEVATION_ATTEMPT -eq '1') { throw 'elevation did not produce an administrator process; run this script from an Administrator PowerShell' }
   $a = @(); if ($Rollback) { $a += '-Rollback' }; if ($NoConnect) { $a += '-NoConnect' }
-  & "$PSScriptRoot\elevate.ps1" -TimeoutSec 300 -Command "& '$PSCommandPath' $($a -join ' ')"
+  & "$PSScriptRoot\elevate.ps1" -TimeoutSec 300 -Command "`$env:GAMEBOND_ELEVATION_ATTEMPT='1'; & '$PSCommandPath' $($a -join ' ')"
   exit $LASTEXITCODE
 }
 Set-Location $root
