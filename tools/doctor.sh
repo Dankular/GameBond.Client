@@ -75,7 +75,7 @@ done
 
 # every remote broker address must be the address some node actually listens on
 broker=""
-broker=${LISTEN[ionos]:-}   # ionos is the L2 broker; the others only attach to it
+broker=${LISTEN[ionos]:-10.79.0.1:49872}   # ionos is the L2 broker; the others only attach to it
 if [ -n "$broker" ]; then
   echo "broker $broker"
   for k in "${!REMOTE_[@]}"; do
