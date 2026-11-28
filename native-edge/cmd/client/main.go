@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"gamebond.local/nativeedge/adapterwatch"
+	"gamebond.local/nativeedge/buildinfo"
 	"gamebond.local/nativeedge/carrier"
 	"gamebond.local/nativeedge/client"
 	"gamebond.local/nativeedge/errhist"
@@ -832,7 +833,12 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 }
 
 func run() error {
+	printVersion := flag.Bool("version", false, "print the build commit and exit")
 	flag.Parse()
+	if *printVersion {
+		fmt.Println(buildinfo.ID())
+		return nil
+	}
 	if *stackPath == "" {
 		return fmt.Errorf("-netstack is required")
 	}
@@ -919,7 +925,7 @@ func statusDocument(cfg fileConfig, peer netip.AddrPort, created time.Time, s cl
 		peer = s.Exit.Active
 	}
 	doc := map[string]any{"pid": os.Getpid(), "created": float64(created.UnixNano()) / 1e9, "updated_at": float64(time.Now().UnixNano()) / 1e9,
-		"state": state, "error": nil, "peer": []any{peer.Addr().String(), peer.Port()}, "backend": "go",
+		"build": buildinfo.Map("client"), "state": state, "error": nil, "peer": []any{peer.Addr().String(), peer.Port()}, "backend": "go",
 		"transport": map[string]any{"paths": paths, "receive": s.Receiver, "send": s.Sender, "reorder": s.Reorder, "queue": s.Queue, "loop": s.Loop, "outages": s.Outages},
 		"versions":  map[string]any{"client": s.ClientVersion, "server": s.ServerVersion, "server_state": s.ServerState},
 		"runtime":   runtimeStats(), "stack_write": b.Out.Timing(),

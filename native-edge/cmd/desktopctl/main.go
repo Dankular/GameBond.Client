@@ -8,12 +8,17 @@ import (
 	"os"
 	"path/filepath"
 
+	"gamebond.local/nativeedge/buildinfo"
 	"gamebond.local/nativeedge/desktopruntime"
 )
 
 func run() error {
 	if len(os.Args) < 2 {
-		return fmt.Errorf("usage: desktopctl check|status|ensure|connect|stop [-root PATH]")
+		return fmt.Errorf("usage: desktopctl check|status|ensure|connect|stop|version [-root PATH]")
+	}
+	if os.Args[1] == "version" || os.Args[1] == "-version" {
+		fmt.Println(buildinfo.ID())
+		return nil
 	}
 	fs := flag.NewFlagSet(os.Args[1], flag.ContinueOnError)
 	root := fs.String("root", ".", "workspace root")

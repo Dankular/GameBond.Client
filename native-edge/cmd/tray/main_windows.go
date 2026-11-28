@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"gamebond.local/nativeedge/atomicio"
+	"gamebond.local/nativeedge/buildinfo"
 	"gamebond.local/nativeedge/dashboard"
 	"gamebond.local/nativeedge/desktopruntime"
 	"gamebond.local/nativeedge/eventjournal"
@@ -46,7 +47,12 @@ func main() {
 	assetsPath := flag.String("assets", filepath.Join("assets", "glasswire"), "desktop theme and icon assets")
 	printURL := flag.Bool("print-url", false, "print the dashboard URL (contains the access token) to stdout")
 	trayOnly := flag.Bool("tray", false, "start with the desktop widget hidden")
+	printVersion := flag.Bool("version", false, "print the build commit and exit")
 	flag.Parse()
+	if *printVersion {
+		fmt.Println(buildinfo.ID())
+		return
+	}
 	absRoot, err := filepath.Abs(*root)
 	if err != nil {
 		fail(err)

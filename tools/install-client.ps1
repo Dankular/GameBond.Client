@@ -1,0 +1,82 @@
+# Installs the client bundle built by build-client.ps1: stops everything, swaps all components
+# together (one .prev copy each for rollback), registers the tray for login, starts the client and
+# the tray, and checks that what is running is the build that was installed. Stale binaries are
+# moved to build\archive, never deleted. Use -Rollback to put the .prev bundle back.
+param([switch]$Rollback, [switch]$NoConnect)
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+Set-Location $root
+$b = Join-Path $root 'build'
+$t0 = [DateTime]::UtcNow
+function Lap($n) { Write-Output ('  {0,6:N0} ms {1}' -f ([DateTime]::UtcNow - $t0).TotalMilliseconds, $n) }
+function WaitFor($cond, $ms) { $end = [DateTime]::UtcNow.AddMilliseconds($ms); while (-not (& $cond) -and [DateTime]::UtcNow -lt $end) { Start-Sleep -Milliseconds 20 } }
+function Version($exe, $arg) {
+  $tmp = New-TemporaryFile
+  Start-Process -FilePath $exe -ArgumentList $arg -Wait -NoNewWindow -RedirectStandardOutput $tmp.FullName
+  $v = (Get-Content $tmp.FullName -Raw).Trim(); Remove-Item $tmp.FullName -Force; $v
+}
+
+$bundle = @('gamebond-native-client', 'gamebond-desktopctl', 'gamebond-widget')
+$suffix = if ($Rollback) { 'prev' } else { 'new' }
+foreach ($n in $bundle) {
+  if (-not (Test-Path "$b\$n.$suffix.exe")) { throw "$n.$suffix.exe is missing; run tools\build-client.ps1 first" }
+}
+# Every component of the bundle must be the same build before anything is stopped.
+$ids = $bundle | ForEach-Object { Version "$b\$_.$suffix.exe" $(if ($_ -eq 'gamebond-desktopctl') { 'version' } else { '-version' }) } | Select-Object -Unique
+if (@($ids).Count -ne 1) { throw "the bundle mixes builds: $($ids -join ', ')" }
+$commit = $ids | Select-Object -First 1
+Write-Output "installing $commit ($suffix)"
+
+& "$b\gamebond-desktopctl.exe" stop | Out-Null
+Lap 'stop returned'
+$names = 'gamebond-native-client', 'gamebond-netstack-attribution', 'ProxiFyre', 'gamebond-widget'
+Get-Process $names -ErrorAction SilentlyContinue | Stop-Process -Force
+WaitFor { -not (Get-Process $names -ErrorAction SilentlyContinue) } 3000
+Lap 'processes exited'
+
+if ($Rollback) {
+  foreach ($n in $bundle) { Copy-Item -Force "$b\$n.prev.exe" "$b\$n.exe" }
+} else {
+  foreach ($n in $bundle) {
+    if (Test-Path "$b\$n.exe") { Copy-Item -Force "$b\$n.exe" "$b\$n.prev.exe" }
+    Move-Item -Force "$b\$n.new.exe" "$b\$n.exe"
+  }
+}
+Lap 'bundle swapped'
+
+# Everything else that used to pile up goes to build\archive (reversible).
+$keep = @(); foreach ($n in $bundle) { $keep += "$n.exe", "$n.prev.exe", "$n.new.exe" }
+$keep += 'gamebond-netstack-attribution.exe', 'gamebond-netstack-attribution.prev.exe', 'gamebond-internet-probe.exe', 'gamebond-adminctl.exe'
+$stale = Get-ChildItem $b -Filter 'gamebond-*.exe' | Where-Object { $keep -notcontains $_.Name -and $_.Name -match '^gamebond-(native-client|widget|desktopctl|tray)' }
+if ($stale) {
+  New-Item -ItemType Directory -Force "$b\archive" | Out-Null
+  $stale | ForEach-Object { Move-Item -Force $_.FullName "$b\archive\$($_.Name)" }
+  Lap "archived $(@($stale).Count) stale binaries to build\archive"
+}
+
+# The tray starts at login from the same executable (the tray's own Autostart toggle writes this value too).
+$run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$value = '"{0}" -root "{1}"' -f "$b\gamebond-widget.exe", $root
+if ((Get-ItemProperty $run -ErrorAction SilentlyContinue).GameBondTray -ne $value) {
+  Set-ItemProperty -Path $run -Name GameBondTray -Value $value
+  Lap 'tray registered for login'
+}
+
+& "$b\gamebond-desktopctl.exe" ensure | Out-Null
+Lap 'ensure returned'
+WaitFor { (& "$b\gamebond-desktopctl.exe" status) -match '"ok":true' } 8000
+Lap 'supervisor status ok'
+if (-not $NoConnect) { & "$b\gamebond-desktopctl.exe" connect | Out-Null; Lap 'connect returned' }
+Start-Process -FilePath "$b\gamebond-widget.exe" -ArgumentList '-root', $root -WorkingDirectory $root
+WaitFor { Get-Process gamebond-widget -ErrorAction SilentlyContinue } 5000
+Lap 'tray started'
+
+# Verify what is running is what was installed.
+$status = "$root\.runtime\userspace-status.json"
+WaitFor { (Test-Path $status) -and ((Get-Content $status -Raw | ConvertFrom-Json).build.commit -eq $commit) } 15000
+$running = $null; try { $running = (Get-Content $status -Raw | ConvertFrom-Json).build.commit } catch {}
+$problems = @()
+if ($running -ne $commit) { $problems += "client reports build '$running', installed '$commit'" }
+if (-not (Get-Process gamebond-widget -ErrorAction SilentlyContinue)) { $problems += 'tray is not running' }
+if ($problems) { Write-Error ("install check failed: " + ($problems -join '; ')); exit 1 }
+Write-Output "client, controller and tray are all $commit"
