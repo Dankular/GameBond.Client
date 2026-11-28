@@ -393,6 +393,7 @@ func (l *Link) ForwardIP(q bond.QueuedPacket) bool {
 		return false
 	}
 	payload := append([]byte(nil), q.Payload...)
+	fillZeroUDPChecksum(payload) // before NAT, which would otherwise corrupt a zero ("none") checksum
 	q.Payload = nil
 	if q.Flow == "" {
 		q.Flow = info.Flow
