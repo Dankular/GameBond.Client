@@ -12,11 +12,28 @@ if (-not $isAdmin) {
   # Never re-launch more than once: if the elevated copy still is not admin (UAC suppressed or
   # unavailable), stop instead of recursing.
   if ($env:GAMEBOND_ELEVATION_ATTEMPT -eq '1') { throw 'elevation did not produce an administrator process; run this script from an Administrator PowerShell' }
+  # Preferred: a scheduled task registered once from an admin session (see below) runs this script with
+  # highest privileges, so any shell can deploy without a UAC prompt.
+  if (-not $Rollback -and -not $NoConnect -and (Get-ScheduledTask -TaskName GameBondInstall -ErrorAction SilentlyContinue)) {
+    $log = Join-Path $root '.runtime\install.log'; Remove-Item $log -ErrorAction SilentlyContinue
+    Start-ScheduledTask -TaskName GameBondInstall
+    $end = (Get-Date).AddSeconds(180)
+    while ((Get-Date) -lt $end -and -not ((Test-Path $log) -and (Select-String -Path $log -Pattern '__INSTALL_DONE__' -Quiet))) { Start-Sleep -Milliseconds 500 }
+    if (Test-Path $log) { Get-Content $log | Where-Object { $_ -notmatch '__INSTALL_DONE__' }; exit $(if (Select-String -Path $log -Pattern '__INSTALL_DONE__ 0' -Quiet) { 0 } else { 1 }) }
+    throw 'GameBondInstall task produced no log within 180s'
+  }
   $a = @(); if ($Rollback) { $a += '-Rollback' }; if ($NoConnect) { $a += '-NoConnect' }
   & "$PSScriptRoot\elevate.ps1" -TimeoutSec 300 -Command "`$env:GAMEBOND_ELEVATION_ATTEMPT='1'; & '$PSCommandPath' $($a -join ' ')"
   exit $LASTEXITCODE
 }
 Set-Location $root
+if ($env:GAMEBOND_VIA_TASK -eq '1') { New-Item -ItemType Directory -Force (Join-Path $root '.runtime') | Out-Null; Start-Transcript -Path (Join-Path $root '.runtime\install.log') -Force | Out-Null }
+try {
+  $me = (Get-Process -Id $PID).Path
+  $act = New-ScheduledTaskAction -Execute $me -Argument "-NoProfile -ExecutionPolicy Bypass -Command `"`$env:GAMEBOND_VIA_TASK='1'; & '$PSCommandPath'; Write-Output ('__INSTALL_DONE__ ' + `$LASTEXITCODE)`""
+  $pr = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Highest
+  Register-ScheduledTask -TaskName GameBondInstall -Action $act -Principal $pr -Force | Out-Null
+} catch { Write-Warning "could not register the GameBondInstall task: $($_.Exception.Message)" }
 $b = Join-Path $root 'build'
 $t0 = [DateTime]::UtcNow
 function Lap($n) { Write-Output ('  {0,6:N0} ms {1}' -f ([DateTime]::UtcNow - $t0).TotalMilliseconds, $n) }
