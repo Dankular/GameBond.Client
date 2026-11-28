@@ -45,12 +45,17 @@ func loadVectors(t *testing.T) vectorFile {
 	return v
 }
 
+// TunnelMode adds MstcpFilterDirect on top of the Python reference mode, which predates that flag,
+// so the comparison masks it out and checks it separately.
 func TestConstantsAndLayoutsMatchPython(t *testing.T) {
+	if TunnelMode&MstcpFilterDirect == 0 {
+		t.Error("TunnelMode must keep MstcpFilterDirect")
+	}
 	v := loadVectors(t)
 	for name, got := range map[string]uint32{
 		"IOCTL_GET_TCPIP_INTERFACES": IoctlGetTCPIPInterfaces, "IOCTL_SEND_PACKET_TO_ADAPTER": IoctlSendPacket,
 		"IOCTL_READ_PACKET": IoctlReadPacket, "IOCTL_SET_ADAPTER_MODE": IoctlSetAdapterMode,
-		"IOCTL_FLUSH_ADAPTER_QUEUE": IoctlFlushQueue, "IOCTL_SET_EVENT": IoctlSetEvent, "TUNNEL_MODE": TunnelMode,
+		"IOCTL_FLUSH_ADAPTER_QUEUE": IoctlFlushQueue, "IOCTL_SET_EVENT": IoctlSetEvent, "TUNNEL_MODE": TunnelMode &^ MstcpFilterDirect,
 		"MAX_FRAME_BUFFER": MaxFrameBuffer} {
 		if v.Constants[name] != got {
 			t.Errorf("%s = %#x, Python %#x", name, got, v.Constants[name])
