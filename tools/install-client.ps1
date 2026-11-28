@@ -96,7 +96,7 @@ Lap 'ensure returned'
 WaitFor { (& "$b\gamebond-desktopctl.exe" status) -match '"ok":true' } 8000
 Lap 'supervisor status ok'
 if (-not $NoConnect) { & "$b\gamebond-desktopctl.exe" connect | Out-Null; Lap 'connect returned' }
-Start-Process -FilePath "$b\gamebond-widget.exe" -ArgumentList '-root', $root -WorkingDirectory $root
+Start-Process -FilePath "$b\gamebond-widget.exe" -ArgumentList '-root', ('"{0}"' -f $root) -WorkingDirectory $root
 WaitFor { Get-Process gamebond-widget -ErrorAction SilentlyContinue } 5000
 Lap 'tray started'
 
@@ -107,6 +107,14 @@ $running = $null; try { $running = (Get-Content $status -Raw | ConvertFrom-Json)
 $problems = @()
 if ($commit -and $running -ne $commit) { $problems += "client reports build '$running', installed '$commit'" }
 if (-not (Get-Process gamebond-widget -ErrorAction SilentlyContinue)) { $problems += 'tray is not running' }
+# The tray must be bound to THIS workspace: a split -root path or a missing launch profile leaves a GUI that
+# opens but cannot connect or show anything.
+foreach ($f in 'configs\local-desktop.json', 'configs\local-client.json') { if (-not (Test-Path (Join-Path $root $f))) { $problems += "missing $f under $root" } }
+$w = Get-CimInstance Win32_Process -Filter "Name='gamebond-widget.exe'" -ErrorAction SilentlyContinue
+if ($w) {
+  if (@($w).Count -ne 1) { $problems += "$(@($w).Count) tray processes running; there must be one" }
+  foreach ($x in $w) { if ($x.CommandLine -and $x.CommandLine -notlike "*-root `"$root`"*") { $problems += "tray root is wrong: $($x.CommandLine)" } }
+}
 $log = Get-Content "$root\.runtime\supervisor.log" -Tail 800 -ErrorAction SilentlyContinue | Select-String 'l2_promiscuous_(on|failed)' | Select-Object -Last 1
 if ($log -and $log.Line -match 'failed') { $problems += 'LAN bridge could not enable promiscuous mode (client not elevated)' }
 if ($problems) { Write-Error ("install check failed: " + ($problems -join '; ')); exit 1 }
