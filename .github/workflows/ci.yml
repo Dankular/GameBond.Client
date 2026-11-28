@@ -1,0 +1,58 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  pin:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash tools/ci/check-core-pin.sh native-edge/go.mod
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  # The client against the Core it will be built with (Core main), on the platform it ships on.
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: client
+      - uses: actions/checkout@v4
+        with:
+          repository: Dankular/GameBond.Core
+          path: core
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: client/native-edge/go.mod
+      - shell: bash
+        run: bash client/tools/ci/mkworkspace.sh core client/native-edge
+      - shell: bash
+        run: go vet gamebond.local/nativeedge/...
+      - shell: bash
+        run: go test gamebond.local/nativeedge/... -count=1
+
+  # Client link and exit gateway frame for frame, built from the main of all three repositories.
+  contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: client
+      - uses: actions/checkout@v4
+        with:
+          repository: Dankular/GameBond.Core
+          path: core
+      - uses: actions/checkout@v4
+        with:
+          repository: Dankular/GameBond.Server
+          path: server
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: client/native-edge/go.mod
+      - run: bash client/tools/ci/mkworkspace.sh core server client/native-edge client/contract
+      - run: go test gamebond.local/contract gamebond.local/nativeedge/gvisorlink -count=1
