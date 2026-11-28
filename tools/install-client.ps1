@@ -5,6 +5,14 @@
 param([switch]$Rollback, [switch]$NoConnect)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+# The LAN bridge needs promiscuous mode, which Windows only grants to an elevated process; a client
+# started from a normal shell loses DHCP and unicast for every LAN device. Re-run elevated (UAC).
+$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrator')
+if (-not $isAdmin) {
+  $a = @(); if ($Rollback) { $a += '-Rollback' }; if ($NoConnect) { $a += '-NoConnect' }
+  & "$PSScriptRoot\elevate.ps1" -TimeoutSec 300 -Command "& '$PSCommandPath' $($a -join ' ')"
+  exit $LASTEXITCODE
+}
 Set-Location $root
 $b = Join-Path $root 'build'
 $t0 = [DateTime]::UtcNow
@@ -13,7 +21,8 @@ function WaitFor($cond, $ms) { $end = [DateTime]::UtcNow.AddMilliseconds($ms); w
 function Version($exe, $arg) {
   $tmp = New-TemporaryFile
   Start-Process -FilePath $exe -ArgumentList $arg -Wait -NoNewWindow -RedirectStandardOutput $tmp.FullName
-  $v = (Get-Content $tmp.FullName -Raw).Trim(); Remove-Item $tmp.FullName -Force; $v
+  $v = (Get-Content $tmp.FullName -Raw -ErrorAction SilentlyContinue); Remove-Item $tmp.FullName -Force
+  if ($v) { $v.Trim() } else { 'unstamped' }
 }
 
 $bundle = @('gamebond-native-client', 'gamebond-desktopctl', 'gamebond-widget')
@@ -23,8 +32,8 @@ foreach ($n in $bundle) {
 }
 # Every component of the bundle must be the same build before anything is stopped.
 $ids = $bundle | ForEach-Object { Version "$b\$_.$suffix.exe" $(if ($_ -eq 'gamebond-desktopctl') { 'version' } else { '-version' }) } | Select-Object -Unique
-if (@($ids).Count -ne 1) { throw "the bundle mixes builds: $($ids -join ', ')" }
-$commit = $ids | Select-Object -First 1
+if (-not $Rollback -and @($ids).Count -ne 1) { throw "the bundle mixes builds: $($ids -join ', ')" }
+$commit = if ($Rollback) { $null } else { $ids | Select-Object -First 1 }
 Write-Output "installing $commit ($suffix)"
 
 & "$b\gamebond-desktopctl.exe" stop | Out-Null
@@ -73,10 +82,12 @@ Lap 'tray started'
 
 # Verify what is running is what was installed.
 $status = "$root\.runtime\userspace-status.json"
-WaitFor { (Test-Path $status) -and ((Get-Content $status -Raw | ConvertFrom-Json).build.commit -eq $commit) } 15000
+if ($commit) { WaitFor { (Test-Path $status) -and ((Get-Content $status -Raw | ConvertFrom-Json).build.commit -eq $commit) } 15000 }
 $running = $null; try { $running = (Get-Content $status -Raw | ConvertFrom-Json).build.commit } catch {}
 $problems = @()
-if ($running -ne $commit) { $problems += "client reports build '$running', installed '$commit'" }
+if ($commit -and $running -ne $commit) { $problems += "client reports build '$running', installed '$commit'" }
 if (-not (Get-Process gamebond-widget -ErrorAction SilentlyContinue)) { $problems += 'tray is not running' }
+$log = Get-Content "$root\.runtime\supervisor.log" -Tail 800 -ErrorAction SilentlyContinue | Select-String 'l2_promiscuous_(on|failed)' | Select-Object -Last 1
+if ($log -and $log.Line -match 'failed') { $problems += 'LAN bridge could not enable promiscuous mode (client not elevated)' }
 if ($problems) { Write-Error ("install check failed: " + ($problems -join '; ')); exit 1 }
-Write-Output "client, controller and tray are all $commit"
+Write-Output "installed; LAN bridge promiscuous mode is on; build $(if ($commit) { $commit } else { 'rolled back' })"

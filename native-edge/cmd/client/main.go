@@ -288,6 +288,9 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 	if *stackPath == "" {
 		return fmt.Errorf("-netstack is required")
 	}
+	if err := enforceStartupGuards(); err != nil {
+		return err
+	}
 	cfg, specs, peer, err := load(*configPath)
 	if err != nil {
 		return err
