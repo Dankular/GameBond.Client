@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 # The LAN bridge needs promiscuous mode, which Windows only grants to an elevated process; a client
 # started from a normal shell loses DHCP and unicast for every LAN device. Re-run elevated (UAC).
-$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrator')
+$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $isAdmin) {
   # Never re-launch more than once: if the elevated copy still is not admin (UAC suppressed or
   # unavailable), stop instead of recursing.
