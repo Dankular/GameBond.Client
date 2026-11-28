@@ -64,6 +64,7 @@ type fileConfig struct {
 	FailoverReplay         bool                         `json:"failover_replay"`
 	FlowPinning            bool                         `json:"flow_pinning"`
 	StripeAbove            float64                      `json:"stripe_above_mbps"`
+	NATFullConeUDP         *bool                        `json:"nat_full_cone_udp"` // endpoint-independent UDP through the client NAT; default on, matching the exit
 	CoDel                  bool                         `json:"codel"`
 	Protection             string                       `json:"protection"` // ignored: every packet is always duplicated
 	ParityRowsMin          int                          `json:"parity_rows_min"`
@@ -602,7 +603,7 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 	if err != nil {
 		return fmt.Errorf("gVisor gateway link needs a valid client_tunnel_ip: %w", err)
 	}
-	gvisorLink, err := gvisorlink.New(gvisorlink.Options{ClientIP: clientIP, Send: c.Submit, DeliverIP: bridge.Deliver, DHCP: l2dhcp, LANWrite: func(f []byte) {
+	gvisorLink, err := gvisorlink.New(gvisorlink.Options{ClientIP: clientIP, FullConeUDP: cfg.NATFullConeUDP == nil || *cfg.NATFullConeUDP, Send: c.Submit, DeliverIP: bridge.Deliver, DHCP: l2dhcp, LANWrite: func(f []byte) {
 		if b := activeL2.Load(); b != nil {
 			b.ToAdapter(f)
 		}

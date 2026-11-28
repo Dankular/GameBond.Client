@@ -546,6 +546,7 @@ func validateFirewall(f *gatewaycfg.Firewall) []gatewaycfg.ValidationError {
 // ---- table construction -----------------------------------------------------------------------
 
 type fwBuilder struct {
+	cone     *coneTable // nil unless full-cone UDP is on
 	s        *stack.Stack
 	reject   stack.RejectIPv4WithHandler
 	f        *gatewaycfg.Firewall
@@ -776,6 +777,9 @@ func (b *fwBuilder) build() (filter, nat stack.Table, err error) {
 				&countTarget{inner: tgt, hit: hit}))
 		}
 	}
+	if b.cone != nil { // after the explicit port forwards, which take precedence
+		pre = append(pre, b.mkRule("udp", nil, nil, nil, &coneDNAT{cone: b.cone, s: b.s}))
+	}
 	allProtos := []string{"tcp", "udp", "icmp"}
 	for i := range f.NAT {
 		n := f.NAT[i]
@@ -795,6 +799,9 @@ func (b *fwBuilder) build() (filter, nat stack.Table, err error) {
 			if n.Type == "snat" {
 				t = &stack.SNATTarget{Addr: tcpip.AddrFrom4(netip.MustParseAddr(n.SNATIP).As4()), NetworkProtocol: ipv4.ProtocolNumber, ChangeAddress: true, ChangePort: true}
 			}
+			if b.cone != nil && proto == "udp" {
+				t = &coneLearn{inner: t, cone: b.cone}
+			}
 			t = &natGuard{inner: t, s: b.s}
 			post = append(post, b.mkRule(proto, prefixPtr(n.SrcIP), nil, append([]stack.Matcher(nil), ms...), &countTarget{inner: t, hit: hit}))
 		}
@@ -804,8 +811,11 @@ func (b *fwBuilder) build() (filter, nat stack.Table, err error) {
 			continue
 		}
 		for _, proto := range allProtos {
-			post = append(post, b.mkRule(proto, nil, nil, []stack.Matcher{&nicMatcher{out: z.NICs}},
-				&natGuard{inner: &stack.MasqueradeTarget{NetworkProtocol: ipv4.ProtocolNumber}, s: b.s}))
+			var t stack.Target = &stack.MasqueradeTarget{NetworkProtocol: ipv4.ProtocolNumber}
+			if b.cone != nil && proto == "udp" {
+				t = &coneLearn{inner: t, cone: b.cone}
+			}
+			post = append(post, b.mkRule(proto, nil, nil, []stack.Matcher{&nicMatcher{out: z.NICs}}, &natGuard{inner: t, s: b.s}))
 		}
 	}
 	nat = assemble([]stack.Hook{stack.Prerouting, stack.Input, stack.Output, stack.Postrouting},
@@ -920,7 +930,7 @@ func (a *firewallApplier) Apply(ctx context.Context, c *gatewaycfg.Config) error
 	for _, z := range c.Firewall.Zones {
 		zones[z.Name] = z.NICs
 	}
-	b := &fwBuilder{s: a.l.stack, reject: h, f: c.Firewall, zones: zones, old: a.cur.counters, cur: map[string]*hitCounter{}}
+	b := &fwBuilder{cone: a.l.cone, s: a.l.stack, reject: h, f: c.Firewall, zones: zones, old: a.cur.counters, cur: map[string]*hitCounter{}}
 	filter, nat, err := b.build()
 	if err != nil {
 		return a.fail(err)
@@ -951,7 +961,7 @@ func (a *firewallApplier) restoreLocked() error {
 	prev := a.cur
 	a.prev = &prev
 	a.l.stack.IPTables().ForceReplaceTable(stack.FilterID, defaultFilterTable(), false)
-	a.l.stack.IPTables().ForceReplaceTable(stack.NATID, defaultNATTable(a.l.clientIP), false)
+	a.l.stack.IPTables().ForceReplaceTable(stack.NATID, defaultNATTable(a.l.clientIP, a.l.cone, a.l.stack), false)
 	empty := map[string]*hitCounter{}
 	a.cur = fwSnapshot{counters: empty}
 	a.counters.Store(&empty)

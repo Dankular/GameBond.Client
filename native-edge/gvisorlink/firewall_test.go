@@ -152,13 +152,13 @@ func (e *fwEnv) udpUp(dport uint16) []byte {
 
 func TestNoConfigKeepsTheOriginalTables(t *testing.T) {
 	e := newFWEnv(t)
-	if got := e.l.stack.IPTables().GetTable(stack.NATID, false); !reflect.DeepEqual(got, defaultNATTable(fwApp)) {
+	if got := e.l.stack.IPTables().GetTable(stack.NATID, false); !reflect.DeepEqual(got, defaultNATTable(fwApp, e.l.cone, e.l.stack)) {
 		t.Fatal("NAT table differs from the original masquerade table")
 	}
 	if err := e.ap.Apply(context.Background(), nil); err != nil {
 		t.Fatal(err)
 	}
-	if got := e.l.stack.IPTables().GetTable(stack.NATID, false); !reflect.DeepEqual(got, defaultNATTable(fwApp)) {
+	if got := e.l.stack.IPTables().GetTable(stack.NATID, false); !reflect.DeepEqual(got, defaultNATTable(fwApp, e.l.cone, e.l.stack)) {
 		t.Fatal("nil config must not touch the NAT table")
 	}
 	e.fromApp(e.udpUp(53))
@@ -397,7 +397,7 @@ func TestIdempotentApplyKeepsCountersAndRollbackRestores(t *testing.T) {
 	if err := e.ap.Apply(context.Background(), &gatewaycfg.Config{Version: 1}); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(e.l.stack.IPTables().GetTable(stack.NATID, false), defaultNATTable(fwApp)) ||
+	if !reflect.DeepEqual(e.l.stack.IPTables().GetTable(stack.NATID, false), defaultNATTable(fwApp, e.l.cone, e.l.stack)) ||
 		!reflect.DeepEqual(e.l.stack.IPTables().GetTable(stack.FilterID, false), defaultFilterTable()) {
 		t.Fatal("a config without firewall must restore the original tables")
 	}

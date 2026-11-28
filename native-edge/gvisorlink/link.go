@@ -58,6 +58,7 @@ type Link struct {
 	send        func(bond.QueuedPacket) bool
 	deliverIP   func([]byte)
 	clientIP    netip.Addr
+	cone        *coneTable
 	active      bool
 	clientAddr  netip.Prefix
 	exitAddr    netip.Addr
@@ -100,6 +101,9 @@ type Options struct {
 	DHCP *DHCPConfig
 	// LANWrite sends a frame the virtual LAN NIC produced (a DHCP reply) to the bridged adapter.
 	LANWrite func([]byte)
+	// FullConeUDP makes the client's own NAT endpoint-independent for UDP, matching the exit: a peer
+	// that learned the mapped port elsewhere can reach the application, not just the remote it contacted.
+	FullConeUDP bool
 }
 
 // New creates a client-side gVisor router. It remains inactive until an
@@ -122,7 +126,11 @@ func New(options Options) (*Link, error) {
 		s.Close()
 		return nil, fmt.Errorf("gvisorlink: create bond NIC: %s", err)
 	}
-	if err := installMasquerade(s, options.ClientIP); err != nil {
+	var cone *coneTable
+	if options.FullConeUDP {
+		cone = newConeTable()
+	}
+	if err := installMasquerade(s, options.ClientIP, cone); err != nil {
 		s.Close()
 		return nil, err
 	}
@@ -152,7 +160,7 @@ func New(options Options) (*Link, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	l := &Link{dhcpCfg: options.DHCP, stack: s, app: app, bond: bondEP, cancel: cancel, send: options.Send, deliverIP: options.DeliverIP,
-		clientIP: options.ClientIP, flows: make(map[string]flowMetadata), counters: counters}
+		clientIP: options.ClientIP, cone: cone, flows: make(map[string]flowMetadata), counters: counters}
 	l.dns.table.Store(&dnsTable{})
 	if options.DHCP != nil {
 		options.DHCP.onLease, options.DHCP.onRelease = l.dns.noteLease, l.dns.dropLease
@@ -176,7 +184,7 @@ func New(options Options) (*Link, error) {
 // the source becomes the client's bond address (the address of the NIC the packet leaves through).
 // gVisor's connection tracking reverses the translation for the replies, so the exit only ever sees
 // the segment address and needs no knowledge of the application side.
-func defaultNATTable(client netip.Addr) stack.Table {
+func defaultNATTable(client netip.Addr, cone *coneTable, s *stack.Stack) stack.Table {
 	accept := func() stack.Rule {
 		return stack.Rule{Filter: stack.EmptyFilter4(), Target: &stack.AcceptTarget{NetworkProtocol: ipv4.ProtocolNumber}}
 	}
@@ -184,25 +192,38 @@ func defaultNATTable(client netip.Addr) stack.Table {
 	// fills in for registered protocols, so anything else must never reach it.
 	var masquerade []stack.Rule
 	for _, proto := range []tcpip.TransportProtocolNumber{header.TCPProtocolNumber, header.UDPProtocolNumber, header.ICMPv4ProtocolNumber} {
-		r := stack.Rule{Filter: stack.EmptyFilter4(), Target: &stack.MasqueradeTarget{NetworkProtocol: ipv4.ProtocolNumber}}
+		var target stack.Target = &stack.MasqueradeTarget{NetworkProtocol: ipv4.ProtocolNumber}
+		if cone != nil && proto == header.UDPProtocolNumber {
+			target = &coneLearn{inner: target, cone: cone}
+		}
+		r := stack.Rule{Filter: stack.EmptyFilter4(), Target: target}
 		r.Filter.Src = tcpip.AddrFrom4(client.As4())
 		r.Filter.SrcMask = tcpip.AddrFrom4([4]byte{255, 255, 255, 255})
 		r.Filter.Protocol, r.Filter.CheckProtocol = proto, true
 		masquerade = append(masquerade, r)
 	}
 	table := stack.EmptyNATTable()
-	table.Rules = append([]stack.Rule{accept(), accept(), accept()}, masquerade...)
+	// PREROUTING: the full-cone redirect (UDP only) ahead of the chain's accept.
+	var pre []stack.Rule
+	if cone != nil {
+		r := stack.Rule{Filter: stack.EmptyFilter4(), Target: &coneDNAT{cone: cone, s: s}}
+		r.Filter.Protocol, r.Filter.CheckProtocol = header.UDPProtocolNumber, true
+		pre = append(pre, r)
+	}
+	table.Rules = append(append([]stack.Rule(nil), pre...), accept(), accept(), accept())
+	table.Rules = append(table.Rules, masquerade...)
 	table.Rules = append(table.Rules, accept(), stack.Rule{Filter: stack.EmptyFilter4(), Target: &stack.ErrorTarget{NetworkProtocol: ipv4.ProtocolNumber}})
-	table.BuiltinChains[stack.Prerouting], table.Underflows[stack.Prerouting] = 0, 0
-	table.BuiltinChains[stack.Input], table.Underflows[stack.Input] = 1, 1
-	table.BuiltinChains[stack.Output], table.Underflows[stack.Output] = 2, 2
-	table.BuiltinChains[stack.Postrouting], table.Underflows[stack.Postrouting] = 3, 3+len(masquerade)
+	o := len(pre) // the rules ahead of PREROUTING's accept shift every later chain
+	table.BuiltinChains[stack.Prerouting], table.Underflows[stack.Prerouting] = 0, o
+	table.BuiltinChains[stack.Input], table.Underflows[stack.Input] = o+1, o+1
+	table.BuiltinChains[stack.Output], table.Underflows[stack.Output] = o+2, o+2
+	table.BuiltinChains[stack.Postrouting], table.Underflows[stack.Postrouting] = o+3, o+3+len(masquerade)
 	return table
 }
 
 // installMasquerade installs defaultNATTable, the behaviour of a link without gateway-config.
-func installMasquerade(s *stack.Stack, client netip.Addr) error {
-	s.IPTables().ForceReplaceTable(stack.NATID, defaultNATTable(client), false)
+func installMasquerade(s *stack.Stack, client netip.Addr, cone *coneTable) error {
+	s.IPTables().ForceReplaceTable(stack.NATID, defaultNATTable(client, cone, s), false)
 	return nil
 }
 

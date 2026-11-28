@@ -428,13 +428,17 @@ func (v *StackView) NAT() NATView {
 }
 
 func targetName(t stack.Target) string {
-	switch t.(type) {
+	switch t := t.(type) {
 	case *stack.AcceptTarget:
 		return "ACCEPT"
 	case *stack.DropTarget:
 		return "DROP"
 	case *stack.MasqueradeTarget:
 		return "MASQUERADE"
+	case *coneLearn:
+		return targetName(t.inner)
+	case *coneDNAT:
+		return "DNAT (full-cone)"
 	case *stack.ErrorTarget:
 		return "ERROR"
 	case *stack.ReturnTarget:
