@@ -34,6 +34,7 @@ var (
 	procCreateIconIndirect = user32.NewProc("CreateIconIndirect")
 	procDestroyWindow      = user32.NewProc("DestroyWindow")
 	procShellNotifyIcon    = shell32.NewProc("Shell_NotifyIconW")
+	procRegisterWinMessage = user32.NewProc("RegisterWindowMessageW")
 	procShellExecute       = shell32.NewProc("ShellExecuteW")
 	procCreateBitmap       = gdi32.NewProc("CreateBitmap")
 	procDeleteObject       = gdi32.NewProc("DeleteObject")
@@ -142,9 +143,17 @@ type Shell struct {
 
 var current *Shell
 
+// taskbarCreated is the broadcast Explorer sends when it (re)creates the taskbar, for example after it
+// restarts or crashes. The notification area is empty then, so the icon must be added again.
+var taskbarCreated uint32
+
 func wndProc(hwnd, message, wparam, lparam uintptr) uintptr {
 	s := current
 	if s != nil {
+		if taskbarCreated != 0 && uint32(message) == taskbarCreated {
+			s.notify(nimAdd)
+			return 0
+		}
 		switch uint32(message) {
 		case wmTray:
 			switch uint32(lparam) {
@@ -181,7 +190,12 @@ func (s *Shell) Run(color, tip string) error {
 	if a, _, err := procRegisterClassEx.Call(uintptr(unsafe.Pointer(&wc))); a == 0 {
 		return err
 	}
-	hwnd, _, err := procCreateWindowEx.Call(0, uintptr(unsafe.Pointer(cls)), uintptr(unsafe.Pointer(cls)), 0, 0, 0, 0, 0, hwndMessage, 0, 0, 0)
+	// A hidden top-level window, not a message-only one: message-only windows do not receive the
+	// TaskbarCreated broadcast. It is never shown.
+	name, _ := syscall.UTF16PtrFromString("TaskbarCreated")
+	reg, _, _ := procRegisterWinMessage.Call(uintptr(unsafe.Pointer(name)))
+	taskbarCreated = uint32(reg)
+	hwnd, _, err := procCreateWindowEx.Call(0, uintptr(unsafe.Pointer(cls)), uintptr(unsafe.Pointer(cls)), 0, 0, 0, 0, 0, 0, 0, 0, 0)
 	if hwnd == 0 {
 		return err
 	}
