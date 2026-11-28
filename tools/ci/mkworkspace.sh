@@ -12,9 +12,12 @@ rm -f go.work go.work.sum
 go work init "$core" "$@"
 for d in "$core" "$@"; do
   [ -f "$d/go.mod" ] || { echo "mkworkspace: $d/go.mod missing" >&2; exit 1; }
-  grep -h 'github.com/Dankular/GameBond.Core ' "$d/go.mod" 2>/dev/null | awk '{print $2}'
-done | sort -u | while read -r v; do
-  [ -n "$v" ] && go work edit -replace="github.com/Dankular/GameBond.Core@$v=./$core"
+done
+versions=$(for d in "$core" "$@"; do
+  { grep -h 'github.com/Dankular/GameBond.Core ' "$d/go.mod" || true; } | awk '{print $2}'
+done | sort -u)
+for v in $versions; do
+  go work edit -replace="github.com/Dankular/GameBond.Core@$v=./$core"
 done
 go work sync >/dev/null 2>&1 || true
 cat go.work
