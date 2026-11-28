@@ -103,7 +103,7 @@ func TestStatusPathsCarryLineIdentityForThreeLines(t *testing.T) {
 		snap.Paths = append(snap.Paths, bond.PathSnapshot{Local: i, Ready: true, Healthy: true, RTTMilliseconds: 10})
 	}
 	br := stackio.Bridge{Out: stackio.NewWriter(io.Discard)}
-	doc := statusDocument(cfg, netip.MustParseAddrPort("203.0.113.1:51820"), time.Now(), snap, &br, &omrState{}, nil, nil, nil, nil, nil)
+	doc := statusDocument(cfg, netip.MustParseAddrPort("203.0.113.1:51820"), time.Now(), snap, &br, nil, nil, nil, nil, nil)
 	paths := doc["transport"].(map[string]any)["paths"].([]map[string]any)
 	if len(paths) != 3 {
 		t.Fatal(len(paths))

@@ -54,8 +54,6 @@ type Options struct {
 	USBNetworkDevices func() ([]USBNetworkDevice, error)
 	// CloudflareAPI overrides the Cloudflare API base (tests and proxies); empty is the real one.
 	CloudflareAPI string
-	// OMRLogin overrides the pinned login check for tests.
-	OMRLogin      OMRLogin
 	ScanInventory func() (scanner.Inventory, error)
 	ScanProbe     scanner.Probe
 	Journal       *eventjournal.Journal
@@ -116,8 +114,6 @@ func Start(o Options) (*Server, string, error) {
 	mux.HandleFunc("/api/cloudflare", s.guard(s.cloudflareAPI))
 	mux.HandleFunc("/api/server-admin", s.guard(s.serverAdminAPI))
 	mux.HandleFunc("/api/labs", s.guard(s.labsAPI))
-	mux.HandleFunc("/api/omr", s.guard(s.omrConfig))
-	mux.HandleFunc("/api/omr-check", s.guard(s.omrCheck))
 	mux.HandleFunc("/api/networks", s.guard(s.networks))
 	mux.HandleFunc("/api/scanner", s.guard(s.scannerAPI))
 	mux.HandleFunc("/api/events", s.guard(s.journalAPI))

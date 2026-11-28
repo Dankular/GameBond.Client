@@ -101,10 +101,6 @@ The buttons under the uplink strip open dialogs:
 
   ![Connected devices](docs/screenshots/devices.png)
 
-- **OpenMPTCProuter** optionally sends non-game traffic through an OMR server.
-
-  ![OpenMPTCProuter](docs/screenshots/omr.png)
-
 Screenshots mask public IP and MAC addresses.
 
 ## Server
@@ -373,8 +369,8 @@ Opt-in and off by default. The code is built, tested and deployed to both exits 
 ### 2026-11-09, commits `a235d14` to `625fbd1` (125 commits)
 - **Port from Python to Go.** Each Python module was ported with vectors generated from the Python original and compared:
   the wire protocol (kinds 13-17, path MTU discovery, link policy, failover replay, loss tracking and copy scoring), `uplink`
-  (per-adapter UDP sockets with don't-fragment), `client`, `stackio`, `lan` gateway, `nat`, `router`, `carrier` stream
-  fallback, `omr` and Glorytun mud client, `dns`, `scanner`, `appconfig`, `apppolicy`, `appauth`, `appevents`, `atomicio`,
+  (per-adapter UDP sockets with don't-fragment), `client`, `stackio`, `lan` gateway, `carrier` stream
+  fallback, `dns`, `scanner`, `appconfig`, `apppolicy`, `appauth`, `appevents`, `atomicio`,
   `pktfilter`, `hwmon`, `adminauth`, `adminportal`, `ttyrelay`, `launcher` supervisor, `procjob` and the tray agent. A
   parity ledger (`docs/go-migration-ledger.md`) recorded the cutover criteria and each measured result.
 - `625fbd1` The desktop VPN starts from a persistent launch profile (`configs/desktop.example.json`, `desktopctl`).

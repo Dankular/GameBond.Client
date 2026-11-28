@@ -46,7 +46,7 @@ function input(type, value, label, attributes = {}) {
 }
 function action(text, handler) {
   const el = element('button', text, { type: 'button' });
-  el.onclick = async (...args) => { if (el.disabled) return; el.disabled = true; try { await handler(...args); } finally { el.disabled = false; if (el.closest('#omractions')) syncOMR(); } };
+  el.onclick = async (...args) => { if (el.disabled) return; el.disabled = true; try { await handler(...args); } finally { el.disabled = false; } };
   return el;
 }
 function modal(id, title) {
@@ -181,78 +181,6 @@ setInterval(async () => {
   finally { ps5Polling = false; }
 }, 15000);
 
-// OMR login checks are explicit, pinned, single attempts. The server keeps the
-// password in a private file; fetched tunnel keys never enter the renderer.
-const omrDialog = modal('omrdialog', 'OpenMPTCProuter');
-omrDialog.append(element('p', 'Gameplay and calls keep using GameBond. Other traffic can use your OpenMPTCProuter server on the same uplinks. Changes apply after reconnecting.'));
-const omrFields = element('div'); omrFields.className = 'fields'; omrDialog.append(omrFields);
-const omrMode = field('Mode', select(['gamebond', 'both'], 'gamebond', 'OMR mode'), omrFields);
-omrMode.options[0].textContent = 'GameBond only'; omrMode.options[1].textContent = 'GameBond + OpenMPTCProuter';
-const omrHost = field('Tunnel server IPv4', input('text', '', 'OMR tunnel server'), omrFields);
-const omrPort = field('Tunnel UDP port', input('number', 65001, 'OMR tunnel port', { min: 1, max: 65535 }), omrFields);
-const omrSource = field('Key source', select(['admin', 'key'], 'admin', 'OMR key source'), omrFields);
-omrSource.options[0].textContent = 'Admin login (fetch key)'; omrSource.options[1].textContent = 'Key file';
-const omrKey = field('Key file path', input('text', '', 'Glorytun key file'), omrFields);
-const omrAdminHost = field('Admin API host (optional)', input('text', '', 'OMR admin host'), omrFields);
-const omrAdminPort = field('Admin API port', input('number', 65500, 'OMR admin port', { min: 1, max: 65535 }), omrFields);
-const omrUser = field('Username', input('text', 'openmptcprouter', 'OMR username'), omrFields);
-const omrPassword = field('Password', input('password', '', 'OMR password', { autocomplete: 'new-password', maxlength: 512 }), omrFields);
-const omrPin = field('Certificate public-key pin', input('text', '', 'OMR certificate pin'), omrFields);
-const omrIP = field('Tunnel address (optional)', input('text', '', 'OMR tunnel address'), omrFields);
-const omrDSCP = field('GameBond classes (DSCP)', input('text', '46, 26', 'GameBond DSCP classes'), omrFields);
-const omrMessage = element('p', '', { role: 'status' }), omrLive = element('pre');
-let omrStored = {};
-function syncOMR() {
-  const enabled = omrMode.value === 'both', admin = omrSource.value === 'admin';
-  for (const el of [omrHost, omrPort, omrSource, omrIP, omrDSCP]) el.disabled = !enabled;
-  omrKey.disabled = !enabled || admin;
-  for (const el of [omrAdminHost, omrAdminPort, omrUser, omrPassword, omrPin]) el.disabled = !enabled || !admin;
-  for (const button of Array.from($('omractions')?.children || []).slice(0, 2)) button.disabled = !enabled || !admin;
-}
-omrMode.onchange = syncOMR; omrSource.onchange = syncOMR;
-function omrBody() {
-  if (omrMode.value === 'gamebond') return { server_type: 'gamebond' };
-  const block = { ...omrStored, server: [omrHost.value.trim(), numberValue(omrPort, 'Tunnel port', true)], gamebond_dscp: omrDSCP.value.split(/[,;\s]+/).filter(Boolean).map(value => { if (!/^\d+$/.test(value)) throw Error('DSCP classes must be integers 0 to 63'); return Number(value); }) };
-  delete block.admin; delete block.key_file; delete block.tunnel_ip;
-  if (omrIP.value.trim()) block.tunnel_ip = omrIP.value.trim();
-  if (omrSource.value === 'key') block.key_file = omrKey.value.trim();
-  else {
-    block.admin = { username: omrUser.value.trim(), password_file: omrStored.admin?.password_file || 'secrets/omr-admin.pass', pin: omrPin.value.trim() };
-    if (omrAdminHost.value.trim()) block.admin.host = omrAdminHost.value.trim();
-    if (Number(omrAdminPort.value) !== 65500) block.admin.port = numberValue(omrAdminPort, 'Admin port', true);
-  }
-  return { server_type: 'both', omr: block, ...(omrPassword.value ? { password: omrPassword.value } : {}) };
-}
-async function openOMR() {
-  try {
-    const d = await api('omr'); omrStored = d.omr || d.omr_draft || {}; const admin = omrStored.admin || {};
-    omrMode.value = d.server_type; omrHost.value = omrStored.server?.[0] || ''; omrPort.value = omrStored.server?.[1] || 65001; omrSource.value = omrStored.key_file ? 'key' : 'admin'; omrKey.value = omrStored.key_file || '';
-    omrAdminHost.value = admin.host || ''; omrAdminPort.value = admin.port || 65500; omrUser.value = admin.username || 'openmptcprouter'; omrPin.value = admin.pin || ''; omrPassword.value = '';
-    omrPassword.placeholder = admin.password_file ? 'Leave empty to keep the saved password' : 'Password from your VPS configuration';
-    omrIP.value = omrStored.tunnel_ip || ''; omrDSCP.value = (omrStored.gamebond_dscp || [46, 26]).join(', ');
-    const status = current.omr;
-    omrLive.textContent = !status ? 'GameBond only; no OMR tunnel running.' : status.error || (status.active ? 'OpenMPTCProuter leg is active.' : 'Waiting for the OMR leg; bulk traffic stays on GameBond.');
-    omrMessage.textContent = ''; syncOMR(); showDialog('omrdialog');
-  } catch (e) { $('actionmsg').textContent = e.message; }
-}
-omrDialog.append(element('div', null, { class: 'row', id: 'omractions' }), omrLive, omrMessage);
-$('omractions').append(action('Read certificate pin', async () => {
-  try {
-    omrMessage.textContent = 'Reading server certificate…';
-    const d = await api('omr-check', 'POST', { action: 'pin', host: omrAdminHost.value.trim() || omrHost.value.trim(), port: numberValue(omrAdminPort, 'Admin port', true) });
-    const confirmDialog = modal('confirmpin', 'Trust this server?');
-    confirmDialog.addEventListener('close', () => confirmDialog.remove(), { once: true });
-    confirmDialog.append(element('p', 'Compare this pin with the public-key pin printed by your VPS installer. Only accept it if they match.'), element('pre', d.pin), action('Accept pin', () => { omrPin.value = d.pin; confirmDialog.close(); confirmDialog.remove(); omrMessage.textContent = 'Pin accepted; save or test the login.'; }));
-    confirmDialog.showModal();
-  } catch (e) { omrMessage.textContent = e.message; }
-}), action('Test login', async () => {
-  try { omrMessage.textContent = 'Testing login once…'; const d = await api('omr-check', 'POST', { action: 'test', settings: omrBody() }); omrMessage.textContent = 'Login works; the server supplied tunnel settings.' + (d.tunnel_ip ? ' Tunnel address: ' + d.tunnel_ip : ''); }
-  catch (e) { omrMessage.textContent = e.message; }
-}), action('Save OMR settings', async () => {
-  try { omrMessage.textContent = 'Saving…'; await api('omr', 'PUT', omrBody()); omrPassword.value = ''; omrMessage.textContent = 'Saved; reconnect to apply.'; }
-  catch (e) { omrMessage.textContent = e.message; }
-}));
-
 // Keep the original four network-strip actions; application routing lives in Settings.
 $('capturedapps').hidden = true;
 const appMode = select(['all', 'selected'], 'all', 'Application routing mode');
@@ -267,7 +195,7 @@ $('saveapps').onclick = async () => {
   try { $('appmsg').textContent = 'Saving…'; await api('apps', 'PUT', { capture_mode: appMode.value, cod_executables: $('appconfig').value.split('\n').map(s => s.trim()).filter(Boolean) }); $('appmsg').textContent = 'Saved; reconnect to apply.'; }
   catch (e) { $('appmsg').textContent = e.message; }
 };
-document.querySelector('.network-actions').append(action('Connected devices', openDevices), action('OpenMPTCProuter', openOMR));
+document.querySelector('.network-actions').append(action('Connected devices', openDevices));
 // Network access: devices that are not configured can be accepted, declined (blacklisted) or
 // let in automatically. A new device raises a banner with Accept and Decline buttons.
 const accessStyle = document.createElement('style');
@@ -312,7 +240,7 @@ async function openAccess() { await refreshAccess(); showDialog('accessdialog');
 refreshAccess(); setInterval(refreshAccess, 3000);
 document.querySelector('.network-actions').append(action('Network access', openAccess));
 const settingsDialog = modal('settingsdialog', 'Settings'), settingsMenu = element('div'); settingsMenu.className = 'settings-menu'; settingsDialog.append(settingsMenu);
-for (const [label, handler] of [['Application routing', () => $('capturedapps').click()], ['Select networks', () => $('selectnetworks').click()], ['Local networks and routes', openLocalNetworks], ['Link roles and limits', () => $('linklimits').click()], ['Connected devices', openDevices], ['Network access', openAccess], ['OpenMPTCProuter', openOMR]]) settingsMenu.append(action(label, () => { settingsDialog.close(); handler(); }));
+for (const [label, handler] of [['Application routing', () => $('capturedapps').click()], ['Select networks', () => $('selectnetworks').click()], ['Local networks and routes', openLocalNetworks], ['Link roles and limits', () => $('linklimits').click()], ['Connected devices', openDevices], ['Network access', openAccess]]) settingsMenu.append(action(label, () => { settingsDialog.close(); handler(); }));
 $('settings').onclick = () => showDialog('settingsdialog');
 
 // Configure isolated local Layer 3 networks and static routes.

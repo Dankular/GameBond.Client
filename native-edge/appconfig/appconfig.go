@@ -17,7 +17,6 @@ import (
 
 	"gamebond.local/nativeedge/appevents"
 	"gamebond.local/nativeedge/lan"
-	"gamebond.local/nativeedge/omr"
 )
 
 const (
@@ -224,7 +223,7 @@ func tunnelSubnetContains(client, ip netip.Addr) bool {
 
 // Load is load_config on already-read bytes.
 func Load(raw []byte, opt Options) (*Result, error) {
-	config, err := omr.ParseConfig(raw)
+	config, err := ParseConfig(raw)
 	if err != nil {
 		return nil, err
 	}
@@ -234,7 +233,7 @@ func Load(raw []byte, opt Options) (*Result, error) {
 	return Validate(config, opt)
 }
 
-// Validate is load_config on a decoded config (omr.ParseConfig).
+// Validate is load_config on a decoded config (ParseConfig).
 func Validate(config map[string]any, opt Options) (*Result, error) {
 	res := &Result{Config: config}
 	role, _ := config["role"].(string)
@@ -263,7 +262,7 @@ func Validate(config map[string]any, opt Options) (*Result, error) {
 		if !ok {
 			return nil, bad("bind entries must be [host, port]")
 		}
-		if _, err := omr.IPv4(h); err != nil {
+		if _, err := IPv4(h); err != nil {
 			return nil, err
 		}
 		if port, isI := isInt(p); !isI || port < 0 || port > 65535 {
@@ -378,11 +377,8 @@ func Validate(config map[string]any, opt Options) (*Result, error) {
 	if n, err := sessionHexLen(session); err != nil || n != 16 {
 		return nil, bad("session must contain 16 random bytes in hex")
 	}
-	clientIP, err := omr.IPv4(config["client_tunnel_ip"])
+	clientIP, err := IPv4(config["client_tunnel_ip"])
 	if err != nil {
-		return nil, err
-	}
-	if _, _, err := omr.LoadServerMode(config); err != nil {
 		return nil, err
 	}
 	if err := lanDevices(config, role, clientIP); err != nil {
@@ -515,7 +511,7 @@ func clientChecks(config map[string]any, bindList, hosts []any, opt Options) err
 		return bad("client requires distinct adapter IPv4 addresses or stable pinned Windows adapter identities")
 	}
 	for _, h := range hosts {
-		ip, _ := omr.IPv4(h)
+		ip, _ := IPv4(h)
 		if ip.IsUnspecified() && opt.AllowUnavailableLinks && stable {
 			continue
 		}
@@ -527,7 +523,7 @@ func clientChecks(config map[string]any, bindList, hosts []any, opt Options) err
 	if !ok || len(peer) < 2 {
 		return bad("peer must be [host, port]")
 	}
-	pip, err := omr.IPv4(peer[0])
+	pip, err := IPv4(peer[0])
 	if err != nil {
 		return err
 	}
@@ -619,7 +615,7 @@ func peerBackups(config map[string]any, peer []any) error {
 		return bad("peer_backups must be a list of at most 3 [host, port] pairs")
 	}
 	seen := map[string]bool{}
-	primaryIP, _ := omr.IPv4(peer[0])
+	primaryIP, _ := IPv4(peer[0])
 	primaryPort, _ := isInt(peer[1])
 	seen[fmt.Sprintf("%s:%d", primaryIP, primaryPort)] = true
 	for i, e := range list {
@@ -627,7 +623,7 @@ func peerBackups(config map[string]any, peer []any) error {
 		if !isPair || len(pair) != 2 {
 			return bad("peer_backups[%d] must be [host, port]", i)
 		}
-		ip, err := omr.IPv4(pair[0])
+		ip, err := IPv4(pair[0])
 		if err != nil {
 			return err
 		}
@@ -761,7 +757,7 @@ func lanTunnelIPs(config map[string]any, role string, client netip.Addr) error {
 	}
 	seen := map[string]bool{}
 	for _, a := range l {
-		ip, err := omr.IPv4(a)
+		ip, err := IPv4(a)
 		if err != nil {
 			return err
 		}

@@ -80,8 +80,6 @@ POOL = {
                     [{'name': 'a', 'tunnel_ip': '10.77.0.5', 'interface_id': G1, 'device_mac': '02:00:00:00:00:01'}],
                     [{'name': 'a', 'tunnel_ip': '10.77.0.2', 'interface_id': G3, 'device_mac': '02:00:00:00:00:01'}],
                     [{'name': 'a', 'bogus': 1}], [5]],
-    'server_type': ['gamebond', 'omr', 'both', 'x', None],
-    'omr': [None, {}, {'server': ['203.0.113.7', 5000]}],
     'admin': [None, {}, {'x': 1}],
     'dns': [None],
 }

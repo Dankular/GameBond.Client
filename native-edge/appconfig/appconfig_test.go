@@ -35,6 +35,9 @@ func TestPythonVectors(t *testing.T) {
 		if bytes.Contains(v.Config, []byte(`"dns"`)) {
 			continue // managed DNS removed
 		}
+		if bytes.Contains(v.Config, []byte(`"server_type"`)) || bytes.Contains(v.Config, []byte(`"omr"`)) {
+			continue // OpenMPTCProuter support removed
+		}
 		res, err := Load(bytes.TrimSpace(v.Config), Options{Windows: v.Windows, AllowUnavailableLinks: v.Allow})
 		got := err == nil
 		if got && !v.OK && len(res.Unchecked) > 0 {

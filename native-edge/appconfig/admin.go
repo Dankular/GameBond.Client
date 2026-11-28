@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"strings"
 
-	"gamebond.local/nativeedge/omr"
 )
 
 // checkAdmin is AdminSettings(raw) (the server's admin portal block).
@@ -33,7 +32,7 @@ func checkAdmin(raw any) error {
 		}
 		host, port = l[0], l[1]
 	}
-	ip, err := omr.IPv4(host)
+	ip, err := IPv4(host)
 	if err != nil {
 		return err
 	}

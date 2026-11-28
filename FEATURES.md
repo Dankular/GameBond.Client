@@ -145,7 +145,6 @@ One gateway per attached device (PS5, laptop, phone, access point) on its own ad
 - IP forwarding on in the container; `gamebond0` TUN at 10.77.0.1.
 - Source NAT: an nftables `masquerade` rule for the tunnel subnets out of the WAN interface.
 - Fragment handling: an nftables prerouting rule clears the DF bit on oversized UDP arriving from the WAN so it can be fragmented instead of lost.
-- Userspace NAT (`native-edge/nat`): stateful, port-restricted cone source NAT for TCP, UDP and ICMP echo (plus ICMP errors quoting a known mapping). Fragments, other ICMP types and other protocols are dropped and counted. Used by the OMR router path.
 - The container entrypoint refuses to start if the config is not the expected server layout, if forwarding is off, or if a `gamebond` nft table already exists.
 
 ### Access control (what acts like a firewall)
@@ -159,7 +158,6 @@ One gateway per attached device (PS5, laptop, phone, access point) on its own ad
 ### Router functions
 
 - Multi-uplink routing on the client: each uplink gets its own lowest-cost default gateway; adapters are watched for changes.
-- Traffic-class routing (`native-edge/router`): gameplay (DSCP 46) and calls (DSCP 26) go over GameBond; everything else can go through an OpenMPTCProuter tunnel behind a source NAT. A flow stays on one transport and is re-decided if that transport stops being ready.
 - Per-flow path choice inside the bond: capacity-weighted striping, flow pinning with fast reroute, loss steering, duplication (see above).
 - Link roles (primary, backup, never) and per-link speed and usage limits.
 

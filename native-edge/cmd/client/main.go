@@ -1,6 +1,6 @@
 // client runs the userspace GameBond VPN and its optional restart supervisor.
 // It bridges the netstack to one or more uplinks, classifies traffic, applies
-// application/link policy, meters usage, and hosts optional OMR/LAN legs.
+// application/link policy, meters usage, and hosts optional LAN legs.
 // Remaining migration evidence and gaps are in docs/go-migration-ledger.md.
 package main
 
@@ -34,7 +34,7 @@ import (
 	"gamebond.local/nativeedge/hotspot"
 	"gamebond.local/nativeedge/lan"
 	"gamebond.local/nativeedge/linkpolicy"
-	"gamebond.local/nativeedge/omr"
+	"gamebond.local/nativeedge/appconfig"
 	"gamebond.local/nativeedge/procjob"
 	"gamebond.local/nativeedge/stackio"
 	"gamebond.local/nativeedge/status"
@@ -294,12 +294,7 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 	if err != nil {
 		return err
 	}
-	cfgMap, err := omr.ParseConfig(rawCfg)
-	if err != nil {
-		return err
-	}
-	serverMode, omrSettings, err := omr.LoadServerMode(cfgMap)
-	if err != nil {
+	if _, err := appconfig.ParseConfig(rawCfg); err != nil {
 		return err
 	}
 	key, err := os.ReadFile(*keyPath)
@@ -645,7 +640,6 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 		}
 		startL2Bridge(ctx, l2cfg, classifier, routed.Submit, gvisorLink.HandleLANFrame, gvisorLink.Counters(), func(m map[string]any) { b, _ := json.Marshal(m); fmt.Println(string(b)) })
 	}
-	omrStatus := &omrState{mode: serverMode}
 	var meter *linkpolicy.Meter
 	if len(cfg.LinkPolicies) > 0 {
 		keys := make([]string, len(specs))
@@ -743,16 +737,6 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 			}
 		}()
 	}
-	if serverMode == "both" {
-		locals := make([]string, len(specs))
-		for i, sp := range specs {
-			locals[i] = sp.Addr.String()
-		}
-		root, _ := os.Getwd()
-		leg := &omrLeg{settings: omrSettings, root: root, locals: locals, indices: cfg.InterfaceIndex, up: routed, state: omrStatus,
-			out: func(m map[string]any) { b, _ := json.Marshal(m); fmt.Println(string(b)) }}
-		go leg.run(ctx.Done())
-	}
 	go func() { errs <- bridge.Pump(stdout) }()
 	go func() {
 		var health bond.Health
@@ -819,7 +803,7 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 				}
 			}
 			if *statusPath != "" {
-				doc := statusDocument(cfg, peer, created, s, bridge, omrStatus, lanMgr, localMgr, capture, c.DFEnforced(), alarms)
+				doc := statusDocument(cfg, peer, created, s, bridge, lanMgr, localMgr, capture, c.DFEnforced(), alarms)
 				doc["gvisor_link"] = gvisorLink.Status()
 				doc["slo"] = sr.status()
 				doc["reverse_dns"] = rdns.status()
@@ -909,7 +893,7 @@ func main() {
 
 // statusDocument is the Python-compatible subset of userspace-status.json the
 // control tooling reads: identity, state, peer, per-path transport and counters.
-func statusDocument(cfg fileConfig, peer netip.AddrPort, created time.Time, s client.Snapshot, b *stackio.Bridge, o *omrState, l *lanManager, localMgr *localNetworkManager, capture *appCapture, df []bool, alarms []bond.Alarm) map[string]any {
+func statusDocument(cfg fileConfig, peer netip.AddrPort, created time.Time, s client.Snapshot, b *stackio.Bridge, l *lanManager, localMgr *localNetworkManager, capture *appCapture, df []bool, alarms []bond.Alarm) map[string]any {
 	state := "connecting"
 	if s.Ready > 0 {
 		state = "running"
@@ -939,7 +923,7 @@ func statusDocument(cfg fileConfig, peer netip.AddrPort, created time.Time, s cl
 		"versions":  map[string]any{"client": s.ClientVersion, "server": s.ServerVersion, "server_state": s.ServerState},
 		"runtime":   runtimeStats(), "stack_write": b.Out.Timing(),
 		"packets": map[string]any{"outbound": b.Outbound.Load(), "injected": b.Injected.Load(), "dropped": b.Dropped.Load(), "malformed": b.Malformed.Load()},
-		"dish":    dishStatusDoc(), "qos": s.QoS, "gateway_provisioning": s.Provisioning, "link_usage": map[string]any{}, "omr": o.status(), "lan_devices": l.status(), "l2_bridge": l2Status(), "local_networks": localMgr.status(), "device_usage": l.usageStatus(), "lan_access": l.accessStatus(), "alarms": alarms, "loss_causes": lossCauses(s), "exit": exitStatusDoc(s.Exit)}
+		"dish":    dishStatusDoc(), "qos": s.QoS, "gateway_provisioning": s.Provisioning, "link_usage": map[string]any{}, "lan_devices": l.status(), "l2_bridge": l2Status(), "local_networks": localMgr.status(), "device_usage": l.usageStatus(), "lan_access": l.accessStatus(), "alarms": alarms, "loss_causes": lossCauses(s), "exit": exitStatusDoc(s.Exit)}
 	if l != nil && l.hotspot != nil {
 		doc["hotspot"] = l.hotspot.Status(time.Now())
 	}
