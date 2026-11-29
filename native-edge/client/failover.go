@@ -38,6 +38,12 @@ import (
 const (
 	defaultFailoverAfter = time.Second
 	minFailoverAfter     = 500 * time.Millisecond
+	// linkChangeGrace is how long after one of our own paths changes state (a line dropping or coming
+	// back) silence from the active exit is put down to that change rather than to the server. The exit
+	// keeps answering down the old path until it learns the path is gone, so its frames are late for a
+	// moment although it is perfectly healthy; switching then is wrong, because a standby that is a
+	// passthrough exit leaves the LAN without its DHCP/NAT gateway.
+	linkChangeGrace = 4 * time.Second
 	// minFastAfter is the lowest silence that can trigger the fast path.
 	minFastAfter = 300 * time.Millisecond
 	// aliveWithin is how recently a standby must have sent an authenticated frame to count as audible.
@@ -358,6 +364,9 @@ type failoverState struct {
 	// dropped. wasLive and wasSearching remember the last pass to spot a reconnection.
 	evalAt, evalEnd       time.Time
 	wasLive, wasSearching bool
+	// readyPaths is the number of ready paths at the last sample; linkChangedAt is when it last changed.
+	readyPaths    int
+	linkChangedAt time.Time
 	// traffic accumulates the wire bytes each exit has carried; lastTX/lastRX are the active
 	// stack's path totals at the previous sample (a new stack after a switch starts from zero).
 	traffic        map[netip.AddrPort]*[2]uint64
@@ -543,6 +552,13 @@ func (f *failoverState) adaptive() time.Duration {
 	return min(max(fastFactor*top2, minFastAfter), f.after)
 }
 
+// silenceIsOurs reports whether the active exit's silence should be blamed on a path change on this side:
+// a path changed state within linkChangeGrace and the silence is still shorter than twice the configured
+// failover time, by which point a healthy exit would have noticed the dead path and moved its replies.
+func silenceIsOurs(now, linkChangedAt time.Time, silent, after time.Duration) bool {
+	return !linkChangedAt.IsZero() && now.Sub(linkChangedAt) < linkChangeGrace && silent < 2*after
+}
+
 // failoverTick runs once per loop pass.
 func (c *Client) failoverTick(now time.Time) error {
 	f := &c.fo
@@ -609,7 +625,12 @@ func (c *Client) failoverTick(now time.Time) error {
 	failReason := func(to *candidate) string {
 		return fmt.Sprintf("no reply from %s for %d ms; %s answered", f.servers[f.active].Addr(), f.silent.Milliseconds(), to.addr.Addr())
 	}
+	// While one of our own paths has just changed, silence is not evidence against the server until it
+	// has lasted long enough that the exit would have noticed the dead path itself.
+	ours := silenceIsOurs(now, f.linkChangedAt, f.silent, f.after)
 	switch {
+	case ours:
+		// fall through to the checks below without failing over
 	case fast != nil && f.silent >= f.fast:
 		return c.promote(fast, now, failReason(fast), true)
 	case slow != nil && f.silent >= activeTimeout && activeInfo.health.state == "open":
@@ -677,7 +698,17 @@ func (c *Client) sampleActiveRTT(now time.Time) {
 		return
 	}
 	f.activeRTTAt = now
-	if r := pathRTT(c.sender.Paths(now)); r > 0 {
+	paths := c.sender.Paths(now)
+	ready := 0
+	for _, p := range paths {
+		if p.Ready {
+			ready++
+		}
+	}
+	if ready != f.readyPaths {
+		f.readyPaths, f.linkChangedAt = ready, now
+	}
+	if r := pathRTT(paths); r > 0 {
 		f.activeRTT = smooth(f.activeRTT, r)
 		f.info[f.servers[f.active]].rtt = f.activeRTT
 	}

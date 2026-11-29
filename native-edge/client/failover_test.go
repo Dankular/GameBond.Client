@@ -241,3 +241,25 @@ func TestAdaptiveThresholdFollowsTheLongestRecentGap(t *testing.T) {
 		t.Fatalf("cap: got %v want 1s", got)
 	}
 }
+
+func TestSilenceRightAfterALinkChangeIsBlamedOnUs(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	after := time.Second
+	cases := []struct {
+		name    string
+		changed time.Time
+		silent  time.Duration
+		ours    bool
+	}{
+		{"no link change ever", time.Time{}, 400 * time.Millisecond, false},
+		{"line dropped a second ago, brief silence", now.Add(-time.Second), 400 * time.Millisecond, true},
+		{"line dropped a second ago, long silence is the server", now.Add(-time.Second), 2 * time.Second, false},
+		{"line change was long ago", now.Add(-10 * time.Second), 400 * time.Millisecond, false},
+		{"line came back just now", now, 900 * time.Millisecond, true},
+	}
+	for _, c := range cases {
+		if got := silenceIsOurs(now, c.changed, c.silent, after); got != c.ours {
+			t.Errorf("%s: got %v want %v", c.name, got, c.ours)
+		}
+	}
+}
