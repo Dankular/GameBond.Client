@@ -1,6 +1,8 @@
 package main
 
 import (
+	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -9,6 +11,10 @@ import (
 
 func TestSecondInstanceIsRefused(t *testing.T) {
 	t.Setenv("GAMEBOND_ALLOW_UNELEVATED", "1")
+	// A private lock name: the real one is held by the live client on this machine.
+	oldName := instanceMutexName
+	instanceMutexName = fmt.Sprintf(`Local\GameBondTest%d`, os.Getpid())
+	t.Cleanup(func() { instanceMutexName = oldName })
 	old := instanceHandle
 	t.Cleanup(func() {
 		if instanceHandle != 0 && instanceHandle != old {

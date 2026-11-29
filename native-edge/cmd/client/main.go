@@ -87,6 +87,7 @@ type fileConfig struct {
 	ClientTunnelIP         string                       `json:"client_tunnel_ip"`
 	LANDevices             json.RawMessage              `json:"lan_devices"`
 	L2Bridge               json.RawMessage              `json:"l2_bridge"` // optional: bridge one adapter onto the exit network as Ethernet frames
+	VLANUplinks            json.RawMessage              `json:"vlan_uplinks"` // optional: one trunk cable carrying a WAN per VLAN (multi-WAN router)
 	Hotspot                json.RawMessage              `json:"hotspot"`
 	LocalNetworks          json.RawMessage              `json:"local_networks"`
 	StaticRoutes           json.RawMessage              `json:"static_routes"`
@@ -392,6 +393,16 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 	outer, err := outerSettings(cfg.OuterTransport)
 	if err != nil {
 		return err
+	}
+	vlanCfg, err := parseVLANUplinks(cfg.VLANUplinks)
+	if err != nil {
+		return err
+	}
+	if vlanCfg != nil {
+		// The per-VLAN adapters must exist before the uplinks that name them are opened.
+		if err := startVLANUplinks(ctx, vlanCfg, func(m map[string]any) { b, _ := json.Marshal(m); fmt.Println(string(b)) }); err != nil {
+			return err
+		}
 	}
 	var lanMgr *lanManager
 	var hotspotMgr *hotspot.Manager
@@ -933,7 +944,7 @@ func statusDocument(cfg fileConfig, peer netip.AddrPort, created time.Time, s cl
 		"versions":  map[string]any{"client": s.ClientVersion, "server": s.ServerVersion, "server_state": s.ServerState},
 		"runtime":   runtimeStats(), "stack_write": b.Out.Timing(),
 		"packets": map[string]any{"outbound": b.Outbound.Load(), "injected": b.Injected.Load(), "dropped": b.Dropped.Load(), "malformed": b.Malformed.Load()},
-		"dish":    dishStatusDoc(), "qos": s.QoS, "gateway_provisioning": s.Provisioning, "link_usage": map[string]any{}, "lan_devices": l.status(), "l2_bridge": l2Status(), "local_networks": localMgr.status(), "device_usage": l.usageStatus(), "lan_access": l.accessStatus(), "alarms": alarms, "loss_causes": lossCauses(s), "exit": exitStatusDoc(s.Exit)}
+		"dish":    dishStatusDoc(), "qos": s.QoS, "gateway_provisioning": s.Provisioning, "link_usage": map[string]any{}, "lan_devices": l.status(), "l2_bridge": l2Status(), "vlan_uplinks": vlanStatus(), "local_networks": localMgr.status(), "device_usage": l.usageStatus(), "lan_access": l.accessStatus(), "alarms": alarms, "loss_causes": lossCauses(s), "exit": exitStatusDoc(s.Exit)}
 	if l != nil && l.hotspot != nil {
 		doc["hotspot"] = l.hotspot.Status(time.Now())
 	}

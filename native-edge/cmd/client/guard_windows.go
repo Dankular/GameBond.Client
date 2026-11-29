@@ -10,7 +10,7 @@ import (
 
 // instanceMutexName is machine-wide on purpose: two clients on one machine fight over the same
 // adapters, the same virtual MACs and the same exit sessions, so there is never a reason for a second.
-const instanceMutexName = `Global\GameBondNativeClient`
+var instanceMutexName = `Global\GameBondNativeClient` // a var only so tests can use a private name
 
 var instanceHandle windows.Handle
 
