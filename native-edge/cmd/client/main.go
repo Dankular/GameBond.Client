@@ -210,6 +210,14 @@ func exitStatusDoc(e client.ExitStatus) map[string]any {
 		if x.Provisioning != nil {
 			m["gateway_provisioning"] = x.Provisioning
 		}
+		if len(x.Load) > 0 && !x.LoadAt.IsZero() {
+			// The exit's own report, passed through as it sent it; load_age_s says how fresh it is.
+			var report map[string]any
+			if json.Unmarshal(x.Load, &report) == nil {
+				m["load"] = report
+				m["load_age_s"] = time.Since(x.LoadAt).Seconds()
+			}
+		}
 		if !x.CheckedAt.IsZero() {
 			m["checked_at"] = float64(x.CheckedAt.UnixNano()) / 1e9
 		}

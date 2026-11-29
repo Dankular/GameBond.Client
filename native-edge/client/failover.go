@@ -164,6 +164,10 @@ type ExitServer struct {
 	Active bool
 	// Provisioning is the authenticated gateway/link assignment from this exit.
 	Provisioning *bond.GatewayProvisioning
+	// Load is the host load report the exit last announced (empty until it has sent one) and LoadAt
+	// is when it arrived. The bond layer carries it opaquely; the status file passes it through.
+	Load   []byte
+	LoadAt time.Time
 	// State is "active", "reachable" (a probe handshake completed), "unreachable" (a probe got no
 	// answer) or "unknown" (not probed yet).
 	State string
@@ -1121,14 +1125,18 @@ func (c *Client) exitStatus() ExitStatus {
 	for i, s := range f.servers {
 		info := f.info[s]
 		var provisioning *bond.GatewayProvisioning
+		var load []byte
+		var loadAt time.Time
 		if i == f.active {
 			if c.recv != nil {
 				provisioning = c.recv.GatewayProvisioning()
+				load, loadAt = c.recv.PeerLoad()
 			}
 		} else if f.standby != nil {
 			for _, candidate := range f.standby.cands {
 				if candidate.addr == s && candidate.st != nil && candidate.st.recv != nil {
 					provisioning = candidate.st.recv.GatewayProvisioning()
+					load, loadAt = candidate.st.recv.PeerLoad()
 					break
 				}
 			}
@@ -1137,7 +1145,7 @@ func (c *Client) exitStatus() ExitStatus {
 		if info.health.filled > 0 {
 			errorRate = float64(info.health.failures) / float64(info.health.filled)
 		}
-		e := ExitServer{Addr: s, Active: i == f.active, Provisioning: provisioning, State: info.state, HandshakeMS: info.handshakeMS, CheckedAt: info.checked, Failures: info.failures, RTTMS: info.rtt, CapacityMbps: info.capacityMbps, HopCount: info.hopCount,
+		e := ExitServer{Addr: s, Active: i == f.active, Provisioning: provisioning, Load: load, LoadAt: loadAt, State: info.state, HandshakeMS: info.handshakeMS, CheckedAt: info.checked, Failures: info.failures, RTTMS: info.rtt, CapacityMbps: info.capacityMbps, HopCount: info.hopCount,
 			HealthBreaker: info.health.state, HealthSamples: info.health.filled, HealthErrorRate: errorRate, HealthTimeoutMS: float64(adaptiveTimeout(info.rtt, f.after)) / float64(time.Millisecond)}
 		if c.flows != nil {
 			flowStats := c.flows.stats(s)

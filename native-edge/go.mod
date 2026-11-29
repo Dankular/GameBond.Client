@@ -4,8 +4,6 @@ go 1.26.11
 
 require golang.org/x/crypto v0.59.0
 
-require golang.org/x/net v0.62.0
-
 require gvisor.dev/gvisor v0.0.0-20250503011706-39ed1f5ac29c
 
 require (
@@ -17,6 +15,7 @@ require (
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/ebitengine/purego v0.11.2 // indirect
 	github.com/go-ole/go-ole v1.2.6 // indirect
+	github.com/google/btree v1.1.2 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/jchv/go-winloader v0.0.0-20250406163304-c1995be93bd1 // indirect
 	github.com/lufia/plan9stats v0.0.0-20211012122336-39d0f177ccd0 // indirect
@@ -28,12 +27,13 @@ require (
 	github.com/tklauser/go-sysconf v0.4.0 // indirect
 	github.com/tklauser/numcpus v0.12.0 // indirect
 	github.com/yusufpapurcu/wmi v1.2.4 // indirect
+	golang.org/x/time v0.7.0 // indirect
 	modernc.org/libc v1.80.1 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect
 )
 
 require (
-	github.com/Dankular/GameBond.Core v0.1.43-0.20261127225215-c85848f3adfb
+	github.com/Dankular/GameBond.Core v0.1.43-0.20261129205019-6cd98b6d16cd
 	modernc.org/sqlite v1.62.0
 )
