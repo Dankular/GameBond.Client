@@ -27,6 +27,7 @@ type Portal struct {
 	Security     map[string]any   // the settings last saved through /api/security
 	SecurityFail string           // when set, saving security settings is refused with this message
 	Actions      []map[string]any // security actions requested
+	Services     []string         // backup, history and remote-access requests: "METHOD /path?query"
 	Overview     map[string]any   // when set, served by GET /api/security with "settings" replaced by the saved ones
 	Catalog      map[string]any   // when set, served by GET /api/security/catalog
 }
@@ -132,6 +133,10 @@ func (p *Portal) Handler() http.Handler {
 		case "/api/security/action":
 			p.Actions = append(p.Actions, body)
 			reply(200, map[string]any{"ok": true, "error": nil, "result": map[string]any{}})
+		case "/api/backup", "/api/backup/validate", "/api/backup/restore", "/api/traffic/history",
+			"/api/remote-access", "/api/remote-access/config", "/api/remote-access/peers", "/api/remote-access/peers/remove":
+			p.Services = append(p.Services, r.Method+" "+r.URL.RequestURI())
+			reply(200, map[string]any{"ok": true, "error": nil, "path": r.URL.Path})
 		case "/api/restart":
 			p.Restarts++
 			reply(202, map[string]any{"ok": true})

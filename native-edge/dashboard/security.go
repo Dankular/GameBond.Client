@@ -37,10 +37,21 @@ func (s *Server) securityClient() (*serveradmin.Client, error) {
 	return fresh, nil
 }
 
+// serverServicePath reports whether path is one of the server endpoints this page relays.
+func serverServicePath(path string) bool {
+	switch path {
+	case "/api/security", "/api/security/catalog", "/api/security/action",
+		"/api/backup", "/api/backup/validate", "/api/backup/restore", "/api/traffic/history",
+		"/api/remote-access", "/api/remote-access/config", "/api/remote-access/peers", "/api/remote-access/peers/remove":
+		return true
+	}
+	return false
+}
+
 // securityAPI relays /api/security, /api/security/catalog and /api/security/action.
 func (s *Server) securityAPI(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
-	if path != "/api/security" && path != "/api/security/catalog" && path != "/api/security/action" {
+	if !serverServicePath(path) {
 		reply(w, 404, map[string]any{"error": "not found"})
 		return
 	}
@@ -70,6 +81,9 @@ func (s *Server) securityAPI(w http.ResponseWriter, r *http.Request) {
 	// Applying settings downloads country lists first, which can take a while.
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
+	if r.URL.RawQuery != "" {
+		path += "?" + r.URL.RawQuery
+	}
 	status, out, err := client.Security(ctx, r.Method, path, body)
 	if err != nil {
 		reply(w, 502, map[string]any{"error": "could not reach the server: " + err.Error()})

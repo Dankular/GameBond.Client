@@ -322,12 +322,22 @@ var securityPaths = map[string]string{
 	"/api/security":         "GET POST",
 	"/api/security/catalog": "GET",
 	"/api/security/action":  "POST",
+	// Server services the Security page manages: backup and restore, traffic history, remote access.
+	"/api/backup":                   "GET",
+	"/api/backup/validate":          "POST",
+	"/api/backup/restore":           "POST",
+	"/api/traffic/history":          "GET",
+	"/api/remote-access":            "GET",
+	"/api/remote-access/config":     "GET",
+	"/api/remote-access/peers":      "POST",
+	"/api/remote-access/peers/remove": "POST",
 }
 
 // Security calls one of the portal's security endpoints and returns its status and JSON body untouched, so the
 // dashboard can pass the portal's own wording (for example nftables' complaint) to the person who made the change.
 func (c *Client) Security(ctx context.Context, method, path string, body any) (int, map[string]any, error) {
-	if !strings.Contains(securityPaths[path], method) || method == "" {
+	route, _, _ := strings.Cut(path, "?") // a query (history range, peer name) is passed on, the route is what is checked
+	if !strings.Contains(securityPaths[route], method) || method == "" {
 		return 0, nil, fmt.Errorf("server admin: %s %s is not a security endpoint", method, path)
 	}
 	c.mu.Lock()

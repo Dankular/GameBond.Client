@@ -30,6 +30,7 @@ secPane.hidden = true;
 const SEC_SECTIONS = [['overview', 'Overview'], ['firewall', 'Firewall'], ['countries', 'Countries'], ['dns', 'Ad & content blocking'], ['ids', 'Intrusion detection'], ['pc', 'This PC']];
 let secCat = null, secOv = null, secDraft = null, secSection = 'overview', secBusy = false, secMsg = '', secMsgBad = false, secTimer = null, secError = '', secLive = [], secBarEl = null, secBody = null, secLoading = false;
 
+const SEC_EXTRA = {}; // sections added by widget_services.js
 const secClone = v => JSON.parse(JSON.stringify(v));
 // The server sends null for an empty list; the form works with real lists and the server accepts them.
 function secNorm(s) {
@@ -38,6 +39,11 @@ function secNorm(s) {
   const f = o.firewall; f.zones = f.zones || []; f.rules = f.rules || []; f.segmentation = f.segmentation || {}; f.segmentation.allow = f.segmentation.allow || []; f.countries = f.countries || {}; f.countries.codes = f.countries.codes || [];
   const d = o.dns_filter; for (const k of ['upstreams', 'categories', 'enable_lists', 'disable_lists', 'custom_lists', 'block', 'allow', 'exempt']) d[k] = d[k] || [];
   const i = o.ids; i.never_block = i.never_block || []; i.detectors = i.detectors || {};
+  f.port_forwards = f.port_forwards || [];
+  i.threat_feed = i.threat_feed || {}; i.threat_feed.sources = i.threat_feed.sources || [];
+  i.signatures = i.signatures || {}; i.signatures.rules = i.signatures.rules || [];
+  o.ddns = o.ddns || {}; o.ddns.generic = o.ddns.generic || {}; o.ddns.cloudflare = o.ddns.cloudflare || {};
+  o.traffic = o.traffic || {}; o.traffic.history = o.traffic.history || {};
   return o;
 }
 const secDirty = () => !!(secDraft && secOv) && JSON.stringify(secNorm(secDraft)) !== JSON.stringify(secNorm(secOv.settings));
@@ -157,7 +163,7 @@ function secRender() {
   secBarEl = secEl('div', null, 'sec-bar', { role: 'region', 'aria-label': 'Unapplied changes' });
   secBody = secEl('div');
   secPane.append(nav, secBarEl, secBody);
-  ({ overview: secOverview, firewall: secFirewall, countries: secCountries, dns: secDNS, ids: secIDS, pc: secPC })[secSection](secBody);
+  ({ overview: secOverview, firewall: secFirewall, countries: secCountries, dns: secDNS, ids: secIDS, pc: secPC, ...SEC_EXTRA })[secSection](secBody);
   secRefreshBar();
   for (const f of secLive) f();
 }

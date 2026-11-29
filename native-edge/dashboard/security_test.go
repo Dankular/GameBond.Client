@@ -74,3 +74,40 @@ func TestSecurityRelayRefusesOtherPathsMethodsAndBadBodies(t *testing.T) {
 		t.Fatalf("the page token must be required: %d", code)
 	}
 }
+
+func TestServerServicesAreRelayedAndOthersRefused(t *testing.T) {
+	s, base, p, pin, _ := portalFixture(t)
+	if code, body := saveAdmin(t, s, base, pin, portalPassword); code != 200 {
+		t.Fatal(code, body)
+	}
+	for _, c := range []struct{ method, path, body string }{
+		{"GET", "/api/backup?include_secrets=true", ""},
+		{"POST", "/api/backup/validate", `{"archive":{"format":"x"}}`},
+		{"POST", "/api/backup/restore", `{"archive":{"format":"x"}}`},
+		{"GET", "/api/traffic/history?from=1&to=2&device=10.77.0.3", ""},
+		{"GET", "/api/remote-access", ""},
+		{"GET", "/api/remote-access/config?name=phone", ""},
+		{"POST", "/api/remote-access/peers", `{"name":"phone"}`},
+		{"POST", "/api/remote-access/peers/remove", `{"name":"phone"}`},
+	} {
+		if code, body := do(t, c.method, base+c.path, s.token, c.body); code != 200 {
+			t.Fatalf("%s %s: %d %s", c.method, c.path, code, body)
+		}
+	}
+	p.Lock()
+	got := append([]string(nil), p.Services...)
+	p.Unlock()
+	if len(got) != 8 || got[0] != "GET /api/backup?include_secrets=true" || got[3] != "GET /api/traffic/history?from=1&to=2&device=10.77.0.3" {
+		t.Fatalf("the server must see the exact path and query: %v", got)
+	}
+	// Only the listed routes are relayed, and only with their listed methods.
+	if code, _ := do(t, "POST", base+"/api/backup", s.token, `{}`); code == 200 {
+		t.Fatal("POST /api/backup must be refused")
+	}
+	if code, _ := do(t, "GET", base+"/api/backup/restore", s.token, ""); code == 200 {
+		t.Fatal("GET /api/backup/restore must be refused")
+	}
+	if code, _ := do(t, "GET", base+"/api/remote-access/keys", s.token, ""); code == 200 {
+		t.Fatal("an unlisted path must be refused")
+	}
+}
