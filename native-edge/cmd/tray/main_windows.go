@@ -36,6 +36,7 @@ const (
 	cmdAutostart
 	cmdQuit
 	cmdDashboard
+	cmdDeviceNotices
 )
 
 func main() {
@@ -181,6 +182,7 @@ func main() {
 	model := tray.NewModel()
 	widget := &tray.Widget{URL: strings.Replace(url, "/?t=", "/widget?t=", 1), ProfilePath: abs(filepath.Join(".runtime", "widget-profile"))}
 	defer widget.Close()
+	devNotices := startDeviceNotices(filepath.Join(filepath.Dir(abs(*statusPath)), "stack-view.json"), abs(filepath.Join(".runtime", "device-notices.off")), sample)
 	shell := &tray.Shell{}
 	shell.Menu = func() []tray.MenuItem {
 		return []tray.MenuItem{
@@ -192,6 +194,7 @@ func main() {
 			{ID: cmdNetworks, Label: "Network settings", Enabled: true},
 			{ID: cmdLinks, Label: "Link roles & limits", Enabled: true},
 			{ID: cmdAutostart, Label: autostartLabel(), Enabled: true},
+			{ID: cmdDeviceNotices, Label: deviceNoticesLabel(devNotices.Enabled()), Enabled: true},
 			{},
 			{ID: cmdQuit, Label: "Quit (stop tunnel)", Enabled: true},
 		}
@@ -232,6 +235,10 @@ func main() {
 				fmt.Fprintln(os.Stderr, "autostart:", err)
 				shell.Balloon("GameBond autostart", err.Error())
 			}
+		case cmdDeviceNotices:
+			if err := devNotices.Toggle(); err != nil {
+				fmt.Fprintln(os.Stderr, "device notices:", err)
+			}
 		case cmdQuit:
 			go func() {
 				control("stop")
@@ -245,6 +252,9 @@ func main() {
 			show()
 		}
 		for _, n := range alerts.Observe(time.Now(), sample()) {
+			shell.Balloon(n.Title, n.Body)
+		}
+		for _, n := range devNotices.Drain() {
 			shell.Balloon(n.Title, n.Body)
 		}
 		if model.Update(sample(), busy.Load(), "") {
@@ -263,6 +273,13 @@ func main() {
 func fail(err error) {
 	fmt.Fprintln(os.Stderr, "tray:", err)
 	os.Exit(1)
+}
+
+func deviceNoticesLabel(on bool) string {
+	if on {
+		return "Device join/leave notices (on)"
+	}
+	return "Device join/leave notices (off)"
 }
 
 func autostartLabel() string {
