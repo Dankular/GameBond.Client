@@ -75,7 +75,7 @@ done
 
 # every remote broker address must be the address some node actually listens on
 broker=""
-broker=${LISTEN[ionos]:-10.79.0.1:49872}   # ionos is the L2 broker; the others only attach to it
+broker=${LISTEN[apps]:-10.79.0.2:49872}   # apps listens as the L2 broker; ionos and sw01 attach to it over the WG backbone
 if [ -n "$broker" ]; then
   echo "broker $broker"
   for k in "${!REMOTE_[@]}"; do
