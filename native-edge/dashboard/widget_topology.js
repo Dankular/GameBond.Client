@@ -213,6 +213,30 @@ function updateLinkRates(paths) {
   }
 }
 
+// Load level of one exit, from what the client can measure: how much of the exit's usable capacity the
+// current traffic uses, and how far its round trip has stretched over the best seen (a busy or starved
+// exit answers late before it drops anything). The exit does not report its own CPU.
+const exitBestRtt = new Map(); // exit address -> lowest round trip seen (ms)
+const LOAD_LEVELS = [[0.02, 'idle'], [0.10, 'light'], [0.35, 'moderate'], [0.70, 'busy'], [Infinity, 'high']];
+function exitLoad(x, r) {
+  const cap = (Number(x.effective_mbps) || Number(x.capacity_mbps) || 0) * 1e6;
+  const util = cap > 0 ? Math.max(r?.rxBps || 0, r?.txBps || 0) / cap : 0;
+  const rtt = Number(x.active ? x.rtt_ms : x.handshake_ms) || 0;
+  let stretch = 0;
+  if (rtt > 0) {
+    const best = Math.min(exitBestRtt.get(x.address) ?? rtt, rtt);
+    exitBestRtt.set(x.address, best);
+    stretch = Math.max(0, rtt / best - 1);
+  }
+  // Latency stretching counts as load of its own: +50% round trip reads as busy, +100% as high.
+  const level = Math.max(util, Math.min(1, stretch * 0.7));
+  return { util, stretch, level, name: LOAD_LEVELS.find(([max]) => level < max)[1] };
+}
+function exitLoadLine(x, r) {
+  const l = exitLoad(x, r), cells = l.name === 'idle' ? 0 : Math.max(1, Math.min(5, Math.round(l.level * 5)));
+  const pct = l.util * 100;
+  return 'load ' + '▮'.repeat(cells) + '▯'.repeat(5 - cells) + ' ' + l.name + ' ' + (pct < 10 ? pct.toFixed(1) : Math.round(pct)) + '%';
+}
 function updateExitRates(servers) {
   const now = Date.now();
   for (const x of servers) {
@@ -648,11 +672,11 @@ function renderTopology() {
   topoMap.setAttribute('viewBox', '0 0 1060 ' + height);
   const midY = height / 2 - 24, serverX = 10, linkX = 215, pcX = 420, hubX = 625, devX = 850, w = 180, h = 46, dh = 62; // dh: routed-device nodes carry a third line (active ports)
   const onBackup = !!exit?.on_backup;
-  const eh = 72, ey = midY + h / 2 - eh / 2, eg = eh + 12; // exit nodes carry rate and total lines, so they are taller
+  const eh = 86, ey = midY + h / 2 - eh / 2, eg = eh + 12; // exit nodes carry rate and total lines, so they are taller
   const exitLines = x => {
     const r = exitRates.get(x.address) || {};
     const health = x.health_breaker ? x.health_breaker + ' · ' + Number(x.health_timeout_ms || 0).toFixed(0) + ' ms timeout' : 'health warming up';
-    return ['↓ ' + fmtBps(r.rxBps) + '  ↑ ' + fmtBps(r.txBps), 'total ↓ ' + bytes(x.wire_rx_bytes) + '  ↑ ' + bytes(x.wire_tx_bytes), health];
+    return ['↓ ' + fmtBps(r.rxBps) + '  ↑ ' + fmtBps(r.txBps), exitLoadLine(x, r), 'total ↓ ' + bytes(x.wire_rx_bytes) + '  ↑ ' + bytes(x.wire_tx_bytes), health];
   };
   const activeX = (exit?.servers || []).find(x => x.active) || { address: exit?.active || '', wire_rx_bytes: 0, wire_tx_bytes: 0 };
   const activeAddress = exit?.active || (current?.peer ? current.peer[0] : '');
