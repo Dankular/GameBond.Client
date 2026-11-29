@@ -449,6 +449,7 @@ func (c *Client) Run(ctx context.Context) error {
 			}
 			if res.Authenticated {
 				c.noteAuth(hrclock.Now())
+				c.fo.activeHeard.note(d.local, hrclock.Now())
 			}
 			if d.rx != nil {
 				if res.Authenticated {

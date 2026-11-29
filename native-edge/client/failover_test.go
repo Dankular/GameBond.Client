@@ -263,3 +263,33 @@ func TestSilenceRightAfterALinkChangeIsBlamedOnUs(t *testing.T) {
 		}
 	}
 }
+
+func TestSameWayEvidenceBlamesTheServerOnlyWhereTheStandbyIsAudible(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	ms := func(d int) time.Time { return now.Add(-time.Duration(d) * time.Millisecond) }
+	var active, standby heardAt
+	// uplink 0 (the line that stays up): standby heard 5ms ago, active silent for 400ms -> the server.
+	active.note(0, ms(400))
+	standby.note(0, ms(5))
+	if l, ok := sameWayEvidence(active, standby, []int{0}, now, 300*time.Millisecond, 300*time.Millisecond); !ok || l != 0 {
+		t.Fatalf("silent active, audible standby on the same live uplink must convict: %v %v", l, ok)
+	}
+	// the standby is audible only on a line that is no longer live -> no proof
+	standby2 := heardAt{}
+	standby2.note(1, ms(5))
+	if _, ok := sameWayEvidence(active, standby2, []int{0}, now, 300*time.Millisecond, 300*time.Millisecond); ok {
+		t.Fatal("a standby heard only on a dead line proves nothing about the active exit")
+	}
+	// active is audible on the live uplink -> it is alive
+	active.note(0, ms(20))
+	if _, ok := sameWayEvidence(active, standby, []int{0}, now, 300*time.Millisecond, 300*time.Millisecond); ok {
+		t.Fatal("an active exit heard 20ms ago on the live uplink must not be convicted")
+	}
+	// never heard on an uplink counts as silent there
+	if heardAt(nil).age(3, now) < time.Minute {
+		t.Fatal("an uplink never heard on must read as silent")
+	}
+	if got := describeHearing(heardAt{ms(310)}, heardAt{ms(4)}, []int{0}, now); got != "uplink 0: active 310ms, standby 4ms" {
+		t.Fatalf("evidence text %q", got)
+	}
+}

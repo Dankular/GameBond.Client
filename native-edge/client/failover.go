@@ -325,6 +325,7 @@ type candidate struct {
 	readyAt      time.Time
 	started      time.Time // when this candidate's handshake began (reset when it is rebuilt)
 	lastAuth     time.Time // the last authenticated frame from it
+	heard        heardAt   // per local uplink, when it was last heard
 	nextBulk     time.Time // candidate queue's next paced release
 }
 
@@ -367,6 +368,10 @@ type failoverState struct {
 	// readyPaths is the number of ready paths at the last sample; linkChangedAt is when it last changed.
 	readyPaths    int
 	linkChangedAt time.Time
+	// activeHeard is when the active exit was last heard on each local uplink; lastTick is the previous
+	// failover pass, used to tell a stalled client loop from a silent exit.
+	activeHeard heardAt
+	lastTick    time.Time
 	// traffic accumulates the wire bytes each exit has carried; lastTX/lastRX are the active
 	// stack's path totals at the previous sample (a new stack after a switch starts from zero).
 	traffic        map[netip.AddrPort]*[2]uint64
@@ -575,6 +580,14 @@ func (c *Client) failoverTick(now time.Time) error {
 		// No adapter is up: the silence is ours, not the server's.
 		f.lastAuth, f.gapPrev = now, time.Time{}
 	}
+	// A pass that ran late means this process was busy (typically rebuilding the socket of the line that
+	// just dropped), not that the exit went quiet: the frames it sent are still waiting to be read.
+	if !f.lastTick.IsZero() {
+		if gap := now.Sub(f.lastTick); gap > loopStallTolerance && f.lastAuth.Add(gap-loopStallTolerance).Before(now) {
+			f.lastAuth = f.lastAuth.Add(gap - loopStallTolerance)
+		}
+	}
+	f.lastTick = now
 	activeInfo := f.info[f.servers[f.active]]
 	activeTimeout := adaptiveTimeout(f.activeRTT, f.after)
 	if anyLive {
@@ -628,13 +641,27 @@ func (c *Client) failoverTick(now time.Time) error {
 	// While one of our own paths has just changed, silence is not evidence against the server until it
 	// has lasted long enough that the exit would have noticed the dead path itself.
 	ours := silenceIsOurs(now, f.linkChangedAt, f.silent, f.after)
-	switch {
-	case ours:
-		// fall through to the checks below without failing over
-	case fast != nil && f.silent >= f.fast:
-		return c.promote(fast, now, failReason(fast), true)
-	case slow != nil && f.silent >= activeTimeout && activeInfo.health.state == "open":
-		return c.promote(slow, now, failReason(slow), true)
+	// Frames already received but not yet read may be the exit's own.
+	if len(c.incoming) > 0 {
+		ours = true
+	}
+	var live []int
+	for i := range c.conns {
+		if c.avail[i] && c.socks[i] == nil {
+			live = append(live, i)
+		}
+	}
+	if !ours {
+		// Fast path: the silence must be on the same uplink where the standby is audible, or it is the line.
+		if fast != nil && f.silent >= f.fast {
+			if _, ok := sameWayEvidence(f.activeHeard, fast.heard, live, now, f.fast, max(aliveWithin, adaptiveTimeout(fast.rtt, f.after))); ok {
+				return c.promote(fast, now, failReason(fast)+" ("+describeHearing(f.activeHeard, fast.heard, live, now)+")", true)
+			}
+		}
+		// Slow path: long silence confirmed by the health breaker needs no same-uplink proof.
+		if slow != nil && f.silent >= activeTimeout && activeInfo.health.state == "open" {
+			return c.promote(slow, now, failReason(slow)+" ("+describeHearing(f.activeHeard, slow.heard, live, now)+")", true)
+		}
 	}
 	if c.cfg.AutoBestExit && !c.cfg.ExitFlowBalance && f.silent < f.fast && !f.evalAt.IsZero() && !now.Before(f.evalAt) {
 		best, done := c.betterExit(now)
@@ -897,6 +924,7 @@ func (c *Client) standbyInbound(d inbound, now time.Time, deliverQ chan<- []byte
 		}
 		if res.Authenticated {
 			cand.lastAuth = now
+			cand.heard.note(d.local, now)
 		}
 		if c.cfg.ExitFlowBalance {
 			cand.st.sender.Controls(res, now, c.writeStandby)
@@ -1024,6 +1052,7 @@ func (c *Client) promote(cand *candidate, now time.Time, reason string, failed b
 		f.info[from].checked = now
 	}
 	f.active = idx
+	f.activeHeard = cand.heard
 	f.activeRTT, f.activeRTTAt, f.evalAt = cand.rtt, time.Time{}, time.Time{}
 	f.lastTX, f.lastRX = 0, 0
 	f.lastAuth, f.activeSince = now, now
