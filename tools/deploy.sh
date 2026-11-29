@@ -9,7 +9,7 @@ LD="-X github.com/Dankular/GameBond.Core/buildinfo.Commit=$COMMIT"
 # The widget is a separate exe with its own embedded copy of the GUI: always rebuild it with the client.
 (cd native-edge && go build -ldflags "-H=windowsgui" -o ../build/gamebond-widget.new.exe ./cmd/tray) & WB=$!
 (cd native-edge && go build -ldflags "$LD" -o ../build/gamebond-native-client.new.exe ./cmd/client && go build -o ../build/gamebond-desktopctl.new.exe ./cmd/desktopctl) & CB=$!
-(cd netstack && go build -o ../build/gamebond-netstack-attribution.new.exe .) & NB=$!
+(cd netstack && GOWORK=off go build -o ../build/gamebond-netstack-attribution.new.exe .) & NB=$!
 wait $WB $CB $NB
 T 'go build done'
 $G push -q 2>/dev/null || true
