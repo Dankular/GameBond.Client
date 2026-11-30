@@ -38,6 +38,7 @@ func holdPromiscuous(ctx context.Context, interfaceID string, out func(map[strin
 	}
 	defer closeHeld()
 	lastErr := ""
+	mgr := newAdapterManager()
 	noAddr, pinned, wasDown := 0, false, false
 	fail := func(err error) {
 		l2Promiscuous.Store(false)
@@ -49,6 +50,9 @@ func holdPromiscuous(ctx context.Context, interfaceID string, out func(map[strin
 	}
 	for ctx.Err() == nil {
 		ip, up, idx, ok := adapterState(interfaceID)
+		if ok && up {
+			mgr.Up()
+		}
 		if ok && up && wasDown {
 			wasDown = false
 			select {
@@ -58,6 +62,11 @@ func holdPromiscuous(ctx context.Context, interfaceID string, out func(map[strin
 		}
 		switch {
 		case !ok || !up:
+			if alias, err := adapterAlias(interfaceID); err == nil {
+				if act := mgr.Observe(alias, !ok); act != "" {
+					out(map[string]any{"status": "l2_adapter_managed", "adapter": alias, "action": act})
+				}
+			}
 			closeHeld()
 			pinned = false
 			wasDown = true

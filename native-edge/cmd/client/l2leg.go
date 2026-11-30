@@ -300,6 +300,7 @@ func startL2Bridge(ctx context.Context, c *l2BridgeConfig, classifier *bond.Clas
 		for ctx.Err() == nil {
 			io, err := openFrameIO(lan.DeviceConfig{Name: c.Name, InterfaceID: c.InterfaceID, InterfaceName: c.InterfaceName})
 			if err == nil {
+				io = lan.NewThreadedIO(io, 0) // driver ioctls on their own goroutines, off the bridge's loop
 				b := lan.NewL2Bridge(lan.L2BridgeConfig{Name: c.Name, FrameMTU: c.FrameMTU, MACLimit: c.MACLimit,
 					TunnelVLAN: c.TunnelVLAN, LANVLAN: c.LANVLAN,
 					BroadcastPPS: c.BroadcastPPS, MulticastPPS: c.MulticastPPS, UnknownUnicastPPS: c.UnknownUnicastPPS}, io, classifier, submit)
