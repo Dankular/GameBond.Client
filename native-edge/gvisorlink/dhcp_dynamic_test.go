@@ -258,3 +258,41 @@ func TestDynamicLeasesPersistAcrossRestart(t *testing.T) {
 		t.Fatalf("a persisted lease was reissued: %v", other)
 	}
 }
+
+// A Wi-Fi client bridge (a repeater or powerline adapter joined to the access point) rewrites the Ethernet source of the
+// device behind it, so the request's own client address never equals the frame source. Only listed sources are exempt.
+func TestProxySourceMayCarryAnotherClientAddress(t *testing.T) {
+	bridgeSrc := [6]byte{0x8e, 0xfc, 0xa6, 0x30, 0x4f, 0x07}
+	cfg := baseConfig()
+	cfg.ProxySources = map[[6]byte]bool{bridgeSrc: true}
+	l := newLinkWith(t, cfg)
+	frame := dhcpRequest(phoneMAC, 1, netip.Addr{}, netip.Addr{}) // client address is the phone's
+	copy(frame[6:12], bridgeSrc[:])                               // but the frame comes from the Wi-Fi bridge
+	reply, consumed := l.exchange(t, frame)
+	if !consumed || reply == nil {
+		t.Fatal("a listed Wi-Fi bridge's request must be answered")
+	}
+	if _, opts := dhcpOptions(reply); opts[53][0] != 2 {
+		t.Fatalf("expected an OFFER, got type %d", opts[53][0])
+	}
+	// Any other source with a mismatched client address is still dropped as a spoof.
+	other := dhcpRequest(phoneMAC, 1, netip.Addr{}, netip.Addr{})
+	copy(other[6:12], []byte{0x02, 0x99, 0x99, 0x99, 0x99, 0x99})
+	if reply, consumed := l.exchange(t, other); !consumed || reply != nil {
+		t.Fatal("an unlisted source must still be treated as a spoof")
+	}
+	if got := l.Counters().Snapshot()["local_unanswered_reasons"].(map[string]uint64)["dhcp_chaddr_spoof"]; got != 1 {
+		t.Fatalf("spoof count %d, want 1", got)
+	}
+}
+
+func TestSkipChaddrCheckAnswersAnySource(t *testing.T) {
+	cfg := baseConfig()
+	cfg.SkipChaddrCheck = true
+	l := newLinkWith(t, cfg)
+	frame := dhcpRequest(phoneMAC, 1, netip.Addr{}, netip.Addr{})
+	copy(frame[6:12], []byte{0x02, 0x99, 0x99, 0x99, 0x99, 0x99})
+	if reply, consumed := l.exchange(t, frame); !consumed || reply == nil {
+		t.Fatal("with the check skipped a mismatched source must be answered")
+	}
+}

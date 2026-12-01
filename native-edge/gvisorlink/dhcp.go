@@ -47,6 +47,12 @@ type DHCPConfig struct {
 	State *segstate.Store
 	// Logf receives DHCP and unanswered-frame log lines.
 	Logf func(format string, args ...any)
+	// ProxySources are Ethernet source addresses of Wi-Fi client bridges (a repeater or powerline adapter that joined
+	// the segment's access point). They replace the source MAC of everything behind them, so the DHCP client's own
+	// address in the request never equals the frame source; for these sources alone that check is waived.
+	ProxySources map[[6]byte]bool
+	// SkipChaddrCheck turns the client-address check off for every source (temporary, until a better scheme exists).
+	SkipChaddrCheck bool
 
 	leases *lan.PoolLeaseTable
 	// onLease and onRelease are set by the Link: the local DNS answers the hostnames of the leases.
@@ -425,7 +431,7 @@ func (l *Link) HandleLANFrame(frame []byte) ([]byte, bool) {
 	if !serving {
 		return nil, false
 	}
-	if client.IsValid() && (dnsFrame(frame, client) || arpForClient(frame, client)) {
+	if client.IsValid() && (dnsFrame(frame, client) || arpForClient(frame, client) || tcpForClient(frame, client)) {
 		l.injectLAN(frame)
 		return nil, true
 	}
@@ -441,7 +447,9 @@ func (l *Link) HandleLANFrame(frame []byte) ([]byte, bool) {
 	if binary.BigEndian.Uint16(udpHeader[0:2]) != 68 || binary.BigEndian.Uint16(udpHeader[2:4]) != 67 {
 		return nil, false
 	}
-	if !bytes.Equal(udpHeader[8+28:8+34], frame[6:12]) {
+	var srcMAC [6]byte
+	copy(srcMAC[:], frame[6:12])
+	if !bytes.Equal(udpHeader[8+28:8+34], frame[6:12]) && !l.dhcpCfg.allowsProxy(srcMAC) {
 		var src [6]byte
 		copy(src[:], frame[6:12])
 		l.counters.Unanswered("dhcp_chaddr_spoof", src)
@@ -449,4 +457,9 @@ func (l *Link) HandleLANFrame(frame []byte) ([]byte, bool) {
 	}
 	l.injectLAN(frame)
 	return nil, true
+}
+
+// allowsProxy reports whether frames from src may carry a DHCP client address other than src (a Wi-Fi client bridge).
+func (c *DHCPConfig) allowsProxy(src [6]byte) bool {
+	return c != nil && (c.SkipChaddrCheck || c.ProxySources[src])
 }

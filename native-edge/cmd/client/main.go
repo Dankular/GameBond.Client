@@ -637,6 +637,7 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 	routed.gvisor.Store(gvisorLink)
 	startStackView(ctx, gvisorLink, *stackViewPath)
 	startGateway(ctx, gvisorLink, *gatewayDirFlag)
+	startLANForwards(ctx, gvisorLink, filepath.Join(*rootFlag, ".runtime"), func(format string, args ...any) { fmt.Fprintf(logOut, format+"\n", args...) })
 	defer gvisorLink.Close()
 	if sr != nil {
 		sr.run(ctx, sloOpts, routed, c.Snapshot, func() []bond.Alarm {

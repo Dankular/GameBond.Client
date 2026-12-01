@@ -6,6 +6,11 @@ import (
 )
 
 func spawnSupervisor(p Plan) (int, error) {
+	// An unelevated supervisor can never open the LAN bridge: it would loop on "tunnel failed" and hold the
+	// single-instance lock against a working client, so refuse to start one.
+	if err := requireElevated(); err != nil {
+		return 0, err
+	}
 	if err := os.MkdirAll(Resolve(p.Root, ".runtime"), 0700); err != nil {
 		return 0, err
 	}

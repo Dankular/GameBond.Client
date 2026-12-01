@@ -58,6 +58,12 @@ type l2DHCPConfig struct {
 	// host numbers 100-249 of the provisioned subnet).
 	RangeStart string `json:"range_start,omitempty"`
 	RangeEnd   string `json:"range_end,omitempty"`
+	// ProxySources are the Ethernet source addresses of Wi-Fi client bridges (repeaters, powerline adapters that joined
+	// the access point). They rewrite the source MAC of the device behind them, so its DHCP request would otherwise be
+	// dropped as a spoof. Only these exact addresses are exempt.
+	ProxySources []string `json:"proxy_sources,omitempty"`
+	// SkipChaddrCheck disables the DHCP client-address (anti-spoof) check for all sources. Off by default.
+	SkipChaddrCheck bool `json:"skip_chaddr_check,omitempty"`
 }
 
 type l2Reservation struct {
@@ -75,7 +81,7 @@ func (c *l2BridgeConfig) gvisorDHCP() (*gvisorlink.DHCPConfig, error) {
 		// No local override: still serve whatever the exit delegates in its provisioning.
 		return &gvisorlink.DHCPConfig{}, nil
 	}
-	out := &gvisorlink.DHCPConfig{LeaseSeconds: c.DHCP.LeaseSeconds}
+	out := &gvisorlink.DHCPConfig{LeaseSeconds: c.DHCP.LeaseSeconds, SkipChaddrCheck: c.DHCP.SkipChaddrCheck}
 	for i, r := range c.DHCP.Reservations {
 		mac, err := net.ParseMAC(r.MAC)
 		if err != nil || len(mac) != 6 {
@@ -88,6 +94,18 @@ func (c *l2BridgeConfig) gvisorDHCP() (*gvisorlink.DHCPConfig, error) {
 		var m [6]byte
 		copy(m[:], mac)
 		out.Reservations = append(out.Reservations, lan.Reservation{MAC: m, IP: ip, Name: r.Name})
+	}
+	for i, p := range c.DHCP.ProxySources {
+		mac, err := net.ParseMAC(p)
+		if err != nil || len(mac) != 6 || mac[0]&1 != 0 {
+			return nil, fmt.Errorf("l2_bridge.dhcp.proxy_sources[%d] is not a unicast Ethernet address", i)
+		}
+		if out.ProxySources == nil {
+			out.ProxySources = map[[6]byte]bool{}
+		}
+		var m [6]byte
+		copy(m[:], mac)
+		out.ProxySources[m] = true
 	}
 	for i, d := range c.DHCP.DNS {
 		a, err := netip.ParseAddr(d)
@@ -291,6 +309,22 @@ func deafTapAfter(framesRead uint64) time.Duration {
 	return 3 * time.Minute
 }
 
+// l2RetryDelay is how long the supervisor waits before opening the adapter again: a failing or unplugged
+// adapter is retried every five seconds, but a reopen the bridge asked for itself starts at once, so a link
+// flap costs the devices behind it well under a second of bridge downtime rather than five.
+func l2RetryDelay(deliberate bool) time.Duration {
+	if deliberate {
+		return 300 * time.Millisecond
+	}
+	return 5 * time.Second
+}
+
+// linkBounceGrace is how long the bridge waits after an adapter link bounce before judging the tap.
+const linkBounceGrace = 4 * time.Second
+
+// linkBounceNeedsReopen reports whether the tap went deaf across a bounce: no frame was read since it.
+func linkBounceNeedsReopen(framesBefore, framesAfter uint64) bool { return framesAfter == framesBefore }
+
 // startL2Bridge keeps the bridged adapter open: an unplugged or failing adapter is retried every
 // five seconds and never stops the tunnel.
 func startL2Bridge(ctx context.Context, c *l2BridgeConfig, classifier *bond.Classifier, submit func(bond.QueuedPacket) bool, local lan.LocalHandler, counters *lan.LocalCounters, out func(map[string]any)) {
@@ -298,6 +332,7 @@ func startL2Bridge(ctx context.Context, c *l2BridgeConfig, classifier *bond.Clas
 	go holdPromiscuous(ctx, c.InterfaceID, out)
 	go func() {
 		for ctx.Err() == nil {
+			var reopenNow atomic.Bool // a deliberate reopen (link bounce, deaf tap) retries at once
 			io, err := openFrameIO(lan.DeviceConfig{Name: c.Name, InterfaceID: c.InterfaceID, InterfaceName: c.InterfaceName})
 			if err == nil {
 				io = lan.NewThreadedIO(io, 0) // driver ioctls on their own goroutines, off the bridge's loop
@@ -330,6 +365,7 @@ func startL2Bridge(ctx context.Context, c *l2BridgeConfig, classifier *bond.Clas
 								lastRead, since = n, time.Now()
 							} else if time.Since(since) >= deafTapAfter(n) {
 								out(map[string]any{"status": "l2_bridge_reopen", "name": c.Name, "reason": "no frames read for 15 s"})
+								reopenNow.Store(true)
 								stopRun()
 								return
 							}
@@ -337,11 +373,28 @@ func startL2Bridge(ctx context.Context, c *l2BridgeConfig, classifier *bond.Clas
 					}
 				}()
 				go func() {
-					select {
-					case <-l2LinkBounced:
-						out(map[string]any{"status": "l2_bridge_reopen", "name": c.Name, "reason": "adapter link bounced"})
-						stopRun()
-					case <-runCtx.Done():
+					for {
+						select {
+						case <-l2LinkBounced:
+							// A bounce only matters if it left the tap deaf. Reopening is itself disruptive (the packet
+							// driver leaves tunnel mode and the USB link bounces again), so a bounce the tap survived,
+							// frames still arriving afterwards, must not trigger another reopen.
+							before := b.FramesRead()
+							select {
+							case <-runCtx.Done():
+								return
+							case <-time.After(linkBounceGrace):
+							}
+							if linkBounceNeedsReopen(before, b.FramesRead()) {
+								out(map[string]any{"status": "l2_bridge_reopen", "name": c.Name, "reason": "adapter link bounced"})
+								reopenNow.Store(true)
+								stopRun()
+								return
+							}
+							out(map[string]any{"status": "l2_bridge_bounce_survived", "name": c.Name})
+						case <-runCtx.Done():
+							return
+						}
 					}
 				}()
 				err = b.Run(runCtx)
@@ -357,7 +410,7 @@ func startL2Bridge(ctx context.Context, c *l2BridgeConfig, classifier *bond.Clas
 			}
 			select {
 			case <-ctx.Done():
-			case <-time.After(5 * time.Second):
+			case <-time.After(l2RetryDelay(reopenNow.Load())):
 			}
 		}
 	}()

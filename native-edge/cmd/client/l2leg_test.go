@@ -1,6 +1,7 @@
 package main
 
 import (
+	"time"
 	"encoding/json"
 	"testing"
 
@@ -118,5 +119,23 @@ func TestL2BridgeSegmentStateConfig(t *testing.T) {
 		if _, err := parseL2Bridge(json.RawMessage(bad)); err == nil {
 			t.Errorf("accepted %s", bad)
 		}
+	}
+}
+
+func TestLinkBounceReopensOnlyADeafTap(t *testing.T) {
+	if !linkBounceNeedsReopen(100, 100) {
+		t.Fatal("no frames since the bounce means the tap is deaf and must be reopened")
+	}
+	if linkBounceNeedsReopen(100, 130) {
+		t.Fatal("a tap that kept delivering frames must not be reopened")
+	}
+}
+
+func TestL2RetryDelayIsShortOnlyForADeliberateReopen(t *testing.T) {
+	if l2RetryDelay(true) >= time.Second {
+		t.Fatal("a deliberate reopen must start at once")
+	}
+	if l2RetryDelay(false) != 5*time.Second {
+		t.Fatal("a failing adapter keeps the five second retry")
 	}
 }
