@@ -397,7 +397,17 @@ func (l *Link) serveDHCP(ctx context.Context, ep tcpip.Endpoint, ready <-chan st
 			continue
 		}
 		l.counters.DHCPFor(dhcpKindName(dhcpMessageType(reply)), chaddr)
-		if _, err := ep.Write(bytes.NewReader(reply), tcpip.WriteOptions{To: to}); err != nil {
+		dest := to
+		// RFC 2131 4.3.2: the ACK to a renewal (ciaddr set, no broadcast flag) goes unicast to ciaddr. Some clients in
+		// RENEWING state ignore a broadcast reply and ask again every few seconds. The client's hardware address is
+		// pinned as a static neighbour so the stack does not need to ARP for it.
+		if len(request) >= 16 && dhcpMessageType(reply) == 5 && request[10]&0x80 == 0 && (request[12]|request[13]|request[14]|request[15]) != 0 {
+			ciaddr := tcpip.AddrFrom4([4]byte{request[12], request[13], request[14], request[15]})
+			if l.stack.AddStaticNeighbor(lanNIC, ipv4.ProtocolNumber, ciaddr, tcpip.LinkAddress(string(chaddr[:]))) == nil {
+				dest = &tcpip.FullAddress{NIC: lanNIC, Addr: ciaddr, Port: 68}
+			}
+		}
+		if _, err := ep.Write(bytes.NewReader(reply), tcpip.WriteOptions{To: dest}); err != nil {
 			l.counters.Unanswered("dhcp_reply_write_failed", chaddr)
 		}
 	}

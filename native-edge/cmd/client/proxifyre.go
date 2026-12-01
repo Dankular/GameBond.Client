@@ -1,6 +1,7 @@
 package main
 
 import (
+	"sync/atomic"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -35,6 +36,7 @@ type proxifyre struct {
 	settled chan struct{} // closed once ProxiFyre has opened the packet driver (or will not run)
 	once    sync.Once
 	proc    *capture.Process
+	gen     atomic.Int64 // counts ProxiFyre starts that have attached to the packet driver
 	job     *procjob.Job
 }
 
@@ -65,7 +67,7 @@ func newProxifyre(f proxifyreFlags, stack string, rawConfig []byte, log io.Write
 	var cfg struct {
 		CaptureMode string   `json:"capture_mode"`
 		Exclude     []string `json:"capture_exclude"`
-		BypassLAN   *bool    `json:"capture_bypass_lan"` // default true: local router/Starlink pages stay reachable
+		BypassLAN   *bool    `json:"capture_bypass_lan"` // default false: the bypass hands LAN IPv4 on the bridge adapter to Windows, starving the L2 bridge; true lets local router pages bypass the capture
 		Executables []any    `json:"cod_executables"`
 	}
 	if err := json.Unmarshal(rawConfig, &cfg); err != nil {
@@ -82,9 +84,13 @@ func newProxifyre(f proxifyreFlags, stack string, rawConfig []byte, log io.Write
 	p.options = capture.StageOptions{Source: f.source, Directory: f.runtimeDir, Root: f.root, Stack: stack,
 		Extension: p.extension, Token: p.token, Mode: cfg.CaptureMode, Apps: cfg.Executables,
 		Carriers: []string{self}, HideWindow: hideWindow, Exclude: cfg.Exclude,
-		BypassLAN: cfg.BypassLAN == nil || *cfg.BypassLAN}
+		BypassLAN: cfg.BypassLAN != nil && *cfg.BypassLAN}
 	return p, nil
 }
+
+// generation changes every time ProxiFyre (re)attaches to the packet driver. Handles on one adapter are served
+// newest first, so a handle opened before the latest attach loses the adapter's IPv4 to ProxiFyre.
+func (p *proxifyre) generation() int64 { return p.gen.Load() }
 
 func (p *proxifyre) settle() { p.once.Do(func() { close(p.settled) }) }
 
@@ -160,6 +166,9 @@ func (p *proxifyre) supervise(ctx context.Context, socks string, fail func(error
 			case <-time.After(4 * time.Second):
 			case <-ctx.Done():
 			}
+		}
+		if err == nil {
+			p.gen.Add(1)
 		}
 		if first {
 			p.settle()

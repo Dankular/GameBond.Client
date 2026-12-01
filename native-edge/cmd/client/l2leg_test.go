@@ -139,3 +139,21 @@ func TestL2RetryDelayIsShortOnlyForADeliberateReopen(t *testing.T) {
 		t.Fatal("a failing adapter keeps the five second retry")
 	}
 }
+
+func TestTapIsDeafNeedsABusyWireAndAnEmptyTap(t *testing.T) {
+	cases := []struct {
+		nic, tap uint64
+		base     bool
+		want     bool
+	}{
+		{100, 0, true, true},
+		{100, 0, false, false},
+		{10, 0, true, false},
+		{100, 5, true, false},
+	}
+	for _, c := range cases {
+		if got := tapIsDeaf(c.nic, c.tap, c.base); got != c.want {
+			t.Errorf("tapIsDeaf(%d,%d,%v)=%v want %v", c.nic, c.tap, c.base, got, c.want)
+		}
+	}
+}

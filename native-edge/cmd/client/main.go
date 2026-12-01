@@ -663,6 +663,7 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 		if segStore != nil {
 			startSegmentState(ctx, l2cfg, segStore, func(format string, args ...any) { fmt.Fprintf(logOut, format+"\n", args...) })
 		}
+		l2CaptureWait, l2CaptureGen = proxy.waitSettled, proxy.generation
 		startL2Bridge(ctx, l2cfg, classifier, routed.Submit, gvisorLink.HandleLANFrame, gvisorLink.Counters(), func(m map[string]any) { b, _ := json.Marshal(m); fmt.Println(string(b)) })
 	}
 	var meter *linkpolicy.Meter

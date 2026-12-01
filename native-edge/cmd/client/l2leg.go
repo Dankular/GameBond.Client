@@ -223,7 +223,7 @@ func startSegmentState(ctx context.Context, c *l2BridgeConfig, store *segstate.S
 	l2SegState.Store(store)
 	go store.Run(ctx)
 	go func() {
-		tick := time.NewTicker(5 * time.Second)
+		tick := time.NewTicker(10 * time.Second)
 		defer tick.Stop()
 		for {
 			if b := activeL2.Load(); b != nil {
@@ -319,11 +319,28 @@ func l2RetryDelay(deliberate bool) time.Duration {
 	return 5 * time.Second
 }
 
+// tapIsDeaf reports a window in which the adapter received frames but the bridge read none of them.
+// Thirty frames rules out a quiet segment: ARP and DHCP chatter alone exceeds that in ten seconds.
+func tapIsDeaf(nicDelta, tapDelta uint64, haveBaseline bool) bool {
+	return haveBaseline && nicDelta >= 30 && tapDelta == 0
+}
+
+var lastDeafFix, lastCycle time.Time
+
 // linkBounceGrace is how long the bridge waits after an adapter link bounce before judging the tap.
 const linkBounceGrace = 4 * time.Second
 
 // linkBounceNeedsReopen reports whether the tap went deaf across a bounce: no frame was read since it.
 func linkBounceNeedsReopen(framesBefore, framesAfter uint64) bool { return framesAfter == framesBefore }
+
+// l2CaptureWait and l2CaptureGen tie the bridge's driver handle to application capture. ProxiFyre also opens the
+// Windows Packet Filter driver, and the driver serves the handle opened last: a bridge handle older than ProxiFyre's
+// is starved of IPv4 (ARP still arrives, unicast DHCP renewals and replies to the client never do). The bridge therefore
+// opens after ProxiFyre attaches and reopens whenever ProxiFyre attaches again.
+var (
+	l2CaptureWait func(context.Context)
+	l2CaptureGen  func() int64
+)
 
 // startL2Bridge keeps the bridged adapter open: an unplugged or failing adapter is retried every
 // five seconds and never stops the tunnel.
@@ -333,6 +350,13 @@ func startL2Bridge(ctx context.Context, c *l2BridgeConfig, classifier *bond.Clas
 	go func() {
 		for ctx.Err() == nil {
 			var reopenNow atomic.Bool // a deliberate reopen (link bounce, deaf tap) retries at once
+			if l2CaptureWait != nil {
+				l2CaptureWait(ctx)
+			}
+			captureGen := int64(0)
+			if l2CaptureGen != nil {
+				captureGen = l2CaptureGen()
+			}
 			io, err := openFrameIO(lan.DeviceConfig{Name: c.Name, InterfaceID: c.InterfaceID, InterfaceName: c.InterfaceName})
 			if err == nil {
 				io = lan.NewThreadedIO(io, 0) // driver ioctls on their own goroutines, off the bridge's loop
@@ -356,11 +380,49 @@ func startL2Bridge(ctx context.Context, c *l2BridgeConfig, classifier *bond.Clas
 					tick := time.NewTicker(5 * time.Second)
 					defer tick.Stop()
 					lastRead, since := uint64(0), time.Now()
+					var lastNIC, lastTap uint64
+					lastNICOK := false
+					deafWindows := 0
 					for {
 						select {
 						case <-runCtx.Done():
 							return
 						case <-tick.C:
+							if l2CaptureGen != nil && l2CaptureGen() != captureGen {
+								out(map[string]any{"status": "l2_bridge_reopen", "name": c.Name, "reason": "application capture attached after the bridge"})
+								reopenNow.Store(true)
+								stopRun()
+								return
+							}
+							// The adapter's own receive counter keeps moving while a deaf tap delivers nothing: the
+							// driver lost its binding although the wire is busy. Two silent windows in a row is
+							// proof, so reopen at once; if that was needed again soon after, the driver itself is
+							// wedged and the adapter is cycled.
+							if nic, ok := adapterRxPackets(c.InterfaceID); ok {
+								n := b.FramesRead()
+								if tapIsDeaf(nic-lastNIC, n-lastTap, lastNICOK) {
+									deafWindows++
+								} else {
+									deafWindows = 0
+								}
+								lastNIC, lastTap, lastNICOK = nic, n, true
+								if deafWindows >= 2 {
+									reason := "adapter receiving but tap deaf"
+									if time.Since(lastDeafFix) < 2*time.Minute && time.Since(lastCycle) > 3*time.Minute {
+										lastCycle = time.Now()
+										if err := cycleBridgeAdapter(c.InterfaceID); err != nil {
+											reason += "; adapter cycle failed: " + err.Error()
+										} else {
+											reason += "; adapter cycled"
+										}
+									}
+									lastDeafFix = time.Now()
+									out(map[string]any{"status": "l2_bridge_reopen", "name": c.Name, "reason": reason})
+									reopenNow.Store(true)
+									stopRun()
+									return
+								}
+							}
 							if n := b.FramesRead(); n != lastRead {
 								lastRead, since = n, time.Now()
 							} else if time.Since(since) >= deafTapAfter(n) {

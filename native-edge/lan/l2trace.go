@@ -45,6 +45,17 @@ func (t *l2Trace) note(verdict string, frame []byte) {
 	t.mu.Unlock()
 }
 
+// count only increments a counter. The bridge uses it for every frame the adapter delivers, before any filtering, so a
+// frame class that the driver never hands over is told apart from one the bridge discards afterwards.
+func (t *l2Trace) count(key string) {
+	t.mu.Lock()
+	if t.counts == nil {
+		t.counts = map[string]uint64{}
+	}
+	t.counts[key]++
+	t.mu.Unlock()
+}
+
 // snapshot is the panel view: counters by "verdict class", sizes, and the newest frames first.
 func (t *l2Trace) snapshot() map[string]any {
 	t.mu.Lock()
@@ -121,7 +132,7 @@ func describeFrame(f []byte) (class, desc string) {
 							flags += n
 						}
 					}
-					flags = " [" + flags + "]" + tcpDetail(ip, ihl)
+					flags = " [" + flags + "]" + tcpDetail(ip, ihl) + tcpChecksumNote(ip, ihl)
 				}
 				if ip[9] == 17 && (sp == 53 || dp == 53) && len(f) >= 14+ihl+8+12 {
 					name = "udp-dns"
@@ -249,4 +260,38 @@ func tcpDetail(ip []byte, ihl int) string {
 		i += l
 	}
 	return out
+}
+
+// tcpChecksumNote says whether the IPv4 header and TCP checksums of a frame are valid. A device silently drops a
+// segment with a bad checksum, which looks exactly like a host that ignores us, so the trace states it.
+func tcpChecksumNote(ip []byte, ihl int) string {
+	total := int(binary.BigEndian.Uint16(ip[2:]))
+	if total < ihl+20 || total > len(ip) {
+		return ""
+	}
+	sum := func(b []byte, init uint32) uint32 {
+		for i := 0; i+1 < len(b); i += 2 {
+			init += uint32(binary.BigEndian.Uint16(b[i:]))
+		}
+		if len(b)%2 == 1 {
+			init += uint32(b[len(b)-1]) << 8
+		}
+		return init
+	}
+	fold := func(x uint32) uint16 {
+		for x>>16 != 0 {
+			x = x&0xffff + x>>16
+		}
+		return uint16(x)
+	}
+	note := ""
+	if fold(sum(ip[:ihl], 0)) != 0xffff {
+		note += " IPCSUM-BAD"
+	}
+	seg := ip[ihl:total]
+	pseudo := sum(ip[12:20], 0) + 6 + uint32(len(seg))
+	if fold(sum(seg, pseudo)) != 0xffff {
+		note += " TCPCSUM-BAD"
+	}
+	return note
 }

@@ -103,6 +103,13 @@ func (b *L2Bridge) Run(ctx context.Context) error {
 		}
 		if f != nil {
 			b.read.Add(1)
+			if len(f) >= 14 && f[0]&1 == 0 && f[12] == 0x08 && f[13] == 0x00 {
+				if f[0] == 0x02 {
+					b.trace.count("raw unicast-ipv4 to-virtual-mac")
+				} else {
+					b.trace.count("raw unicast-ipv4 to-other-mac")
+				}
+			}
 			b.FromAdapter(f)
 		}
 	}
