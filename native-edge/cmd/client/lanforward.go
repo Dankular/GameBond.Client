@@ -19,6 +19,10 @@ import (
 //
 //	127.0.0.1:8080=10.78.0.11:80
 //
+// A target written "host:ADDR:PORT" is dialed by this process through the Windows network stack instead of the
+// bridged LAN, for a device on the PC's own network such as the line-0 router (127.0.0.1:8083=host:192.168.0.1:80).
+// Only private addresses are accepted. The client is excluded from application capture, so that dial is direct.
+//
 // Each accepted connection is dialed from the client's own gVisor stack through the virtual LAN NIC, so it
 // works while the tunnel is up and needs nothing from the Windows network stack. The listener must be a
 // loopback address: the forward is for this machine, never the open network. The device's own login is
@@ -38,9 +42,9 @@ func startLANForwards(ctx context.Context, link *gvisorlink.Link, dir string, lo
 			logf("lan-forward: ignored %q (want listen=target)", line)
 			continue
 		}
-		to, err := netip.ParseAddrPort(strings.TrimSpace(target))
-		if err != nil || !to.Addr().Is4() {
-			logf("lan-forward: ignored %q: bad target", line)
+		to, direct, err := parseForwardTarget(target)
+		if err != nil {
+			logf("lan-forward: ignored %q: %v", line, err)
 			continue
 		}
 		host, _, err := net.SplitHostPort(strings.TrimSpace(listen))
@@ -53,7 +57,11 @@ func startLANForwards(ctx context.Context, link *gvisorlink.Link, dir string, lo
 			logf("lan-forward: listen %s: %v", listen, err)
 			continue
 		}
-		logf("lan-forward: %s -> %s through the bridged LAN", ln.Addr(), to)
+		if direct {
+			logf("lan-forward: %s -> %s through the host network", ln.Addr(), to)
+		} else {
+			logf("lan-forward: %s -> %s through the bridged LAN", ln.Addr(), to)
+		}
 		go func() {
 			<-ctx.Done()
 			ln.Close()
@@ -64,16 +72,38 @@ func startLANForwards(ctx context.Context, link *gvisorlink.Link, dir string, lo
 				if err != nil {
 					return
 				}
-				go forwardLAN(ctx, link, c, to, logf)
+				go forwardLAN(ctx, link, c, to, direct, logf)
 			}
 		}()
 	}
 }
 
-func forwardLAN(ctx context.Context, link *gvisorlink.Link, local net.Conn, to netip.AddrPort, logf func(string, ...any)) {
+// parseForwardTarget reads "ADDR:PORT" (bridged LAN) or "host:ADDR:PORT" (this PC's network, private addresses only).
+func parseForwardTarget(target string) (to netip.AddrPort, direct bool, err error) {
+	target = strings.TrimSpace(target)
+	if rest, ok := strings.CutPrefix(target, "host:"); ok {
+		direct, target = true, rest
+	}
+	to, err = netip.ParseAddrPort(target)
+	if err != nil || !to.Addr().Is4() {
+		return netip.AddrPort{}, false, fmt.Errorf("bad target %q", target)
+	}
+	if direct && !to.Addr().IsPrivate() {
+		return netip.AddrPort{}, false, fmt.Errorf("host target %s is not a private address", to.Addr())
+	}
+	return to, direct, nil
+}
+
+func forwardLAN(ctx context.Context, link *gvisorlink.Link, local net.Conn, to netip.AddrPort, direct bool, logf func(string, ...any)) {
 	defer local.Close()
 	dctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	remote, err := link.DialLAN(dctx, to)
+	var remote net.Conn
+	var err error
+	if direct {
+		remote, err = (&net.Dialer{}).DialContext(dctx, "tcp", to.String())
+	} else {
+		remote, err = link.DialLAN(dctx, to)
+	}
 	cancel()
 	if err != nil {
 		logf("lan-forward: dial %s: %v", to, err)
