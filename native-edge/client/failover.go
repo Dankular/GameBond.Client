@@ -45,7 +45,7 @@ const (
 	// passthrough exit leaves the LAN without its DHCP/NAT gateway.
 	linkChangeGrace = 4 * time.Second
 	// minFastAfter is the lowest silence that can trigger the fast path.
-	minFastAfter = 300 * time.Millisecond
+	minFastAfter = 1000 * time.Millisecond
 	// aliveWithin is how recently a standby must have sent an authenticated frame to count as audible.
 	aliveWithin = 300 * time.Millisecond
 	// fastFactor scales the longest recent gap between active-server frames into the fast threshold.

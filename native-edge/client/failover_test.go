@@ -221,24 +221,29 @@ func TestFastFailoverBeatsTheConfiguredSilence(t *testing.T) {
 }
 
 func TestAdaptiveThresholdFollowsTheLongestRecentGap(t *testing.T) {
-	f := &failoverState{after: time.Second}
-	if got := f.adaptive(); got != time.Second {
+	f := &failoverState{after: 3 * time.Second}
+	if got := f.adaptive(); got != 3*time.Second {
 		t.Fatalf("with no samples want the configured silence, got %v", got)
 	}
 	f.gaps = [gapSeconds]time.Duration{60 * time.Millisecond, 70 * time.Millisecond, 80 * time.Millisecond, 900 * time.Millisecond}
 	f.gapCount = 4
-	// the single 900 ms stall is ignored (second largest is 80 ms): 4 x 80 = 320 ms
-	if got := f.adaptive(); got != 320*time.Millisecond {
-		t.Fatalf("got %v want 320ms", got)
+	// the single 900 ms stall is ignored (second largest is 80 ms): 4 x 80 = 320 ms, below the floor
+	if got := f.adaptive(); got != minFastAfter {
+		t.Fatalf("got %v want the floor %v", got, minFastAfter)
 	}
 	f.gaps = [gapSeconds]time.Duration{10 * time.Millisecond, 10 * time.Millisecond, 10 * time.Millisecond}
 	f.gapCount = 3
 	if got := f.adaptive(); got != minFastAfter {
 		t.Fatalf("floor: got %v want %v", got, minFastAfter)
 	}
-	f.gaps = [gapSeconds]time.Duration{400 * time.Millisecond, 500 * time.Millisecond, 600 * time.Millisecond}
-	if got := f.adaptive(); got != time.Second {
-		t.Fatalf("cap: got %v want 1s", got)
+	f.gaps = [gapSeconds]time.Duration{300 * time.Millisecond, 400 * time.Millisecond, 600 * time.Millisecond}
+	// second largest is 400 ms: 4 x 400 = 1.6 s, between the floor and the configured silence
+	if got := f.adaptive(); got != 1600*time.Millisecond {
+		t.Fatalf("scaled: got %v want 1.6s", got)
+	}
+	f.gaps = [gapSeconds]time.Duration{900 * time.Millisecond, 950 * time.Millisecond, 1000 * time.Millisecond}
+	if got := f.adaptive(); got != 3*time.Second {
+		t.Fatalf("cap: got %v want 3s", got)
 	}
 }
 
