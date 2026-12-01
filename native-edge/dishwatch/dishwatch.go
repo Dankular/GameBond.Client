@@ -15,6 +15,7 @@ import (
 	"math"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -25,6 +26,9 @@ const (
 	fieldCurrent   = 1
 	fieldDrop      = 1001 // pop_ping_drop_rate, one float per second
 	fieldLatency   = 1002 // pop_ping_latency_ms, one float per second
+	fieldDown      = 1003 // downlink_throughput_bps, one float per second
+	fieldUp        = 1004 // uplink_throughput_bps, one float per second
+	fieldOutage    = 1009 // repeated Outage: cause=1, start_timestamp_ns=2, duration_ns=3, did_switch=4
 	ringSize       = 900
 )
 
@@ -44,6 +48,74 @@ type Sample struct {
 	BaseMS    float64 // median latency over the last minute
 	Degraded  bool
 	Reason    string
+	// DownMbps and UpMbps are the dish's own throughput, averaged over the last 3 s; zero when the reply has none.
+	DownMbps, UpMbps float64
+	// Outages is every outage record in the reply (the dish keeps about 12 hours), oldest to newest by start.
+	Outages []Outage
+}
+
+// Outage is one dish-reported service interruption. StartNS is on the dish's own clock, so use it only to
+// order and de-duplicate records, never to compare with this PC's time.
+type Outage struct {
+	Cause    int
+	StartNS  uint64
+	Duration time.Duration
+	Switched bool // the dish moved to another satellite
+}
+
+// CauseName names an outage cause using the community proto's numbering. The structure and the numbers were
+// seen on a live dish; the names for 6, 7 and 8 match its obstruction and no-ping outages by duration and
+// count, the rest are unconfirmed, so an unknown cause is reported by number.
+func CauseName(c int) string {
+	switch c {
+	case 1:
+		return "booting"
+	case 2:
+		return "stowed"
+	case 3:
+		return "thermal_shutdown"
+	case 4:
+		return "no_schedule"
+	case 5:
+		return "no_sats"
+	case 6:
+		return "obstructed"
+	case 7:
+		return "no_downlink"
+	case 8:
+		return "no_pings"
+	case 9:
+		return "actuator_activity"
+	case 10:
+		return "cable_test"
+	case 11:
+		return "sleeping"
+	}
+	return "cause_" + strconv.Itoa(c)
+}
+
+func parseOutage(b []byte) (Outage, bool) {
+	fs, err := parse(b)
+	if err != nil {
+		return Outage{}, false
+	}
+	var o Outage
+	for _, f := range fs {
+		if f.wire != 0 {
+			continue
+		}
+		switch f.num {
+		case 1:
+			o.Cause = int(f.val)
+		case 2:
+			o.StartNS = f.val
+		case 3:
+			o.Duration = time.Duration(f.val)
+		case 4:
+			o.Switched = f.val != 0
+		}
+	}
+	return o, o.StartNS != 0
 }
 
 // Thresholds: a 10% loss second, or latency 30 ms over the minute's median.
@@ -188,7 +260,8 @@ func decodeMessage(msg []byte, now time.Time) (Sample, error) {
 		return Sample{}, err
 	}
 	var current uint64
-	var drop, lat []float64
+	var drop, lat, down, up []float64
+	var outages []Outage
 	for _, f := range fields {
 		switch {
 		case f.num == fieldCurrent && f.wire == 0:
@@ -197,12 +270,35 @@ func decodeMessage(msg []byte, now time.Time) (Sample, error) {
 			drop = floats(f.data)
 		case f.num == fieldLatency && f.wire == 2:
 			lat = floats(f.data)
+		case f.num == fieldDown && f.wire == 2:
+			down = floats(f.data)
+		case f.num == fieldUp && f.wire == 2:
+			up = floats(f.data)
+		case f.num == fieldOutage && f.wire == 2:
+			if o, ok := parseOutage(f.data); ok {
+				outages = append(outages, o)
+			}
 		}
 	}
 	if len(drop) != ringSize || len(lat) != ringSize {
 		return Sample{}, ErrFormat
 	}
-	return summarise(drop, lat, int(current%ringSize), now), nil
+	s := summarise(drop, lat, int(current%ringSize), now)
+	write := int(current % ringSize)
+	mean := func(a []float64) float64 {
+		if len(a) != ringSize {
+			return 0
+		}
+		var sum float64
+		for i := 0; i < recentSeconds; i++ {
+			sum += a[((write-1-i)%ringSize+ringSize)%ringSize]
+		}
+		return sum / recentSeconds / 1e6
+	}
+	s.DownMbps, s.UpMbps = mean(down), mean(up)
+	sort.SliceStable(outages, func(i, j int) bool { return outages[i].StartNS < outages[j].StartNS })
+	s.Outages = outages
+	return s, nil
 }
 
 // summarise reads the ring buffer: the oldest sample sits at the write index.

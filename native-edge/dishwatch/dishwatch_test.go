@@ -138,3 +138,57 @@ func TestRunPollsAndReportsFailure(t *testing.T) {
 		t.Fatalf("%v", got)
 	}
 }
+
+func outageMsg(cause, start, dur, sw uint64) []byte {
+	b := binary.AppendUvarint(nil, 1<<3)
+	b = binary.AppendUvarint(b, cause)
+	b = binary.AppendUvarint(b, 2<<3)
+	b = binary.AppendUvarint(b, start)
+	b = binary.AppendUvarint(b, 3<<3)
+	b = binary.AppendUvarint(b, dur)
+	if sw != 0 {
+		b = binary.AppendUvarint(b, 4<<3)
+		b = binary.AppendUvarint(b, sw)
+	}
+	return b
+}
+
+func TestThroughputAndOutagesAreDecoded(t *testing.T) {
+	d, l, down, up := make([]float64, ringSize), make([]float64, ringSize), make([]float64, ringSize), make([]float64, ringSize)
+	for i := range l {
+		l[i], down[i], up[i] = 30, 20e6, 2e6
+	}
+	inner := binary.AppendUvarint(nil, fieldCurrent<<3)
+	inner = binary.AppendUvarint(inner, 500)
+	inner = append(inner, pbFloats(fieldDrop, d)...)
+	inner = append(inner, pbFloats(fieldLatency, l)...)
+	inner = append(inner, pbFloats(fieldDown, down)...)
+	inner = append(inner, pbFloats(fieldUp, up)...)
+	inner = append(inner, pbBytes(fieldOutage, outageMsg(13, 2000, 15e9, 1))...)
+	inner = append(inner, pbBytes(fieldOutage, outageMsg(6, 1000, 1200e6, 0))...)
+	msg := pbBytes(responseField, inner)
+	frame := append([]byte{0}, 0, 0, 0, 0)
+	binary.BigEndian.PutUint32(frame[1:], uint32(len(msg)))
+	frame = append(frame, msg...)
+	s, err := Decode([]byte(base64.StdEncoding.EncodeToString(frame)), time.Now())
+	if err != nil || !s.OK {
+		t.Fatalf("%+v %v", s, err)
+	}
+	if s.DownMbps != 20 || s.UpMbps != 2 {
+		t.Fatalf("throughput %v/%v", s.DownMbps, s.UpMbps)
+	}
+	if len(s.Outages) != 2 || s.Outages[0].Cause != 6 || s.Outages[0].Duration != 1200*time.Millisecond || s.Outages[0].Switched ||
+		s.Outages[1].Cause != 13 || s.Outages[1].Duration != 15*time.Second || !s.Outages[1].Switched {
+		t.Fatalf("outages not sorted by start or misread: %+v", s.Outages)
+	}
+	if CauseName(6) != "obstructed" || CauseName(13) != "cause_13" {
+		t.Fatal(CauseName(6), CauseName(13))
+	}
+}
+
+func TestReplyWithoutThroughputOrOutagesStillDecodes(t *testing.T) {
+	s, err := Decode(response(500, func(int) float64 { return 0 }, func(int) float64 { return 30 }), time.Now())
+	if err != nil || !s.OK || s.DownMbps != 0 || len(s.Outages) != 0 {
+		t.Fatalf("%+v %v", s, err)
+	}
+}

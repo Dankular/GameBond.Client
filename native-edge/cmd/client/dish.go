@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"sync"
 	"time"
 
@@ -16,13 +18,44 @@ type dishConfig struct {
 	IntervalMS  int    `json:"interval_ms"`
 }
 
-var dishStatus struct {
+type dishState struct {
 	sync.Mutex
 	on                         bool
 	uplink                     int
 	last                       dishwatch.Sample
 	polls, failures, hintCount uint64
 	hinted                     bool
+	// Outages the dish reported since this client started. seenStart is the newest outage already counted;
+	// the first sample only sets it, so history from before the start is not announced as new.
+	seenStart  uint64
+	seeded     bool
+	newOutages map[string]uint64
+	lastOutage *dishwatch.Outage
+}
+
+var dishStatus dishState
+
+// noteOutages returns the outages newer than any seen before, oldest first. The caller holds the lock.
+func (d *dishState) noteOutages(list []dishwatch.Outage) []dishwatch.Outage {
+	var fresh []dishwatch.Outage
+	for _, o := range list {
+		if o.StartNS > d.seenStart {
+			if d.seeded {
+				fresh = append(fresh, o)
+			}
+			d.seenStart = o.StartNS
+		}
+	}
+	d.seeded = true
+	for _, o := range fresh {
+		if d.newOutages == nil {
+			d.newOutages = map[string]uint64{}
+		}
+		d.newOutages[dishwatch.CauseName(o.Cause)]++
+		last := o
+		d.lastOutage = &last
+	}
+	return fresh
 }
 
 const dishHintTTL = 4 * time.Second
@@ -49,7 +82,16 @@ func startDishWatch(ctx context.Context, cfg *dishConfig, c *client.Client) {
 			dishStatus.hintCount++
 		}
 		dishStatus.hinted = s.OK && s.Degraded
+		var announce []dishwatch.Outage
+		if s.OK {
+			announce = dishStatus.noteOutages(s.Outages)
+		}
 		dishStatus.Unlock()
+		for _, o := range announce {
+			b, _ := json.Marshal(map[string]any{"status": "dish_outage", "uplink": cfg.UplinkIndex, "cause": dishwatch.CauseName(o.Cause),
+				"cause_id": o.Cause, "ms": o.Duration.Milliseconds(), "switched": o.Switched})
+			fmt.Println(string(b))
+		}
 		if s.OK {
 			c.SetPathHint(cfg.UplinkIndex, s.Degraded, dishHintTTL, s.Reason)
 		}
@@ -63,7 +105,17 @@ func dishStatusDoc() any {
 		return nil
 	}
 	s := dishStatus.last
-	return map[string]any{"uplink": dishStatus.uplink, "polls": dishStatus.polls, "failures": dishStatus.failures,
+	listed := map[string]int{}
+	for _, o := range s.Outages {
+		listed[dishwatch.CauseName(o.Cause)]++
+	}
+	doc := map[string]any{"uplink": dishStatus.uplink, "polls": dishStatus.polls, "failures": dishStatus.failures,
 		"hint_events": dishStatus.hintCount, "degraded": dishStatus.hinted, "reason": s.Reason,
-		"drop_max_3s": s.DropMax3s, "latency_ms": s.LatencyMS, "baseline_ms": s.BaseMS}
+		"drop_max_3s": s.DropMax3s, "latency_ms": s.LatencyMS, "baseline_ms": s.BaseMS,
+		"down_mbps": s.DownMbps, "up_mbps": s.UpMbps,
+		"outages_listed": listed, "outages_new_by_cause": dishStatus.newOutages}
+	if o := dishStatus.lastOutage; o != nil {
+		doc["last_new_outage"] = map[string]any{"cause": dishwatch.CauseName(o.Cause), "ms": o.Duration.Milliseconds(), "switched": o.Switched}
+	}
+	return doc
 }
