@@ -26,21 +26,21 @@ import (
 	"time"
 
 	"gamebond.local/nativeedge/adapterwatch"
+	"gamebond.local/nativeedge/appconfig"
 	"gamebond.local/nativeedge/buildinfo"
 	"gamebond.local/nativeedge/carrier"
 	"gamebond.local/nativeedge/client"
 	"gamebond.local/nativeedge/errhist"
 	"gamebond.local/nativeedge/gvisorlink"
-	"gamebond.local/nativeedge/segstate"
 	"gamebond.local/nativeedge/hotspot"
 	"gamebond.local/nativeedge/lan"
 	"gamebond.local/nativeedge/linkpolicy"
-	"gamebond.local/nativeedge/appconfig"
 	"gamebond.local/nativeedge/procjob"
+	"gamebond.local/nativeedge/publicip"
+	"gamebond.local/nativeedge/segstate"
 	"gamebond.local/nativeedge/stackio"
 	"gamebond.local/nativeedge/status"
 	"gamebond.local/nativeedge/ttyrelay"
-	"gamebond.local/nativeedge/publicip"
 	"gamebond.local/nativeedge/uplink"
 	"github.com/Dankular/GameBond.Core/bond"
 )
@@ -86,7 +86,7 @@ type fileConfig struct {
 	AdaptiveQoS            json.RawMessage              `json:"adaptive_qos"`
 	ClientTunnelIP         string                       `json:"client_tunnel_ip"`
 	LANDevices             json.RawMessage              `json:"lan_devices"`
-	L2Bridge               json.RawMessage              `json:"l2_bridge"` // optional: bridge one adapter onto the exit network as Ethernet frames
+	L2Bridge               json.RawMessage              `json:"l2_bridge"`    // optional: bridge one adapter onto the exit network as Ethernet frames
 	VLANUplinks            json.RawMessage              `json:"vlan_uplinks"` // optional: one trunk cable carrying a WAN per VLAN (multi-WAN router)
 	Hotspot                json.RawMessage              `json:"hotspot"`
 	LocalNetworks          json.RawMessage              `json:"local_networks"`
@@ -592,6 +592,9 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 			b, _ := json.Marshal(map[string]any{"status": "exit_failover", "from": from.String(), "to": to.String(), "reason": reason})
 			fmt.Println(string(b))
 			sr.NoteSwitch(from, to, reason)
+		}, OnDeafRecycle: func(line int, silent time.Duration) {
+			b, _ := json.Marshal(map[string]any{"status": "deaf_line_recycled", "uplink": line, "silent_ms": silent.Milliseconds()})
+			fmt.Println(string(b))
 		}, OnProvisioning: func(p *bond.GatewayProvisioning) {
 			if link := routed.gvisor.Load(); link != nil {
 				if err := link.Configure(p); err != nil {

@@ -95,6 +95,9 @@ type Config struct {
 	// authenticated topology assignment changes. Hand values to a nonblocking
 	// owner when applying the client gVisor link can take time.
 	OnProvisioning func(*bond.GatewayProvisioning)
+	// OnDeafRecycle is called on the loop goroutine when an uplink that has a link and an address but has
+	// received nothing for DeafRecycleAfter was moved to a fresh source port.
+	OnDeafRecycle func(uplink int, silent time.Duration)
 }
 
 type inbound struct {
@@ -116,6 +119,9 @@ type Client struct {
 	ecnConns         []bool
 	socks            []*carrier.Socket // nil entry: plain UDP
 	lastRec          []time.Time
+	lastRx           []time.Time // last frame of any kind from each uplink's socket; zero until the first one
+	lastRecycle      []time.Time
+	forceRebind      map[int]bool
 	loop             LoopStats
 	incoming         chan inbound
 	submit           chan bond.QueuedPacket
@@ -256,6 +262,8 @@ func New(cfg Config) (*Client, error) {
 		}
 		c.avail = append(c.avail, live)
 		c.lastRec = append(c.lastRec, time.Time{})
+		c.lastRx = append(c.lastRx, time.Time{})
+		c.lastRecycle = append(c.lastRecycle, time.Time{})
 	}
 	st, err := c.buildStack(cfg.Server, now, false)
 	if err != nil {
@@ -428,6 +436,9 @@ func (c *Client) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			return nil
 		case d := <-c.incoming:
+			if d.local >= 0 && d.local < len(c.lastRx) {
+				c.lastRx[d.local] = hrclock.Now()
+			}
 			if handled, err := c.standbyInbound(d, hrclock.Now(), deliverQ); handled {
 				if err != nil {
 					return err
@@ -483,6 +494,7 @@ func (c *Client) Run(ctx context.Context) error {
 		if err = c.failoverTick(now); err != nil {
 			return err
 		}
+		c.deafWatchdog(now)
 		if err = c.sender.Maintenance(now, c.write); err != nil {
 			return err
 		}
@@ -726,13 +738,70 @@ func (c *Client) UpdateUplinks(specs []uplink.Spec, available []bool) ([]RebindE
 	return r.errs, r.err
 }
 
+// Deaf-line recovery. A line can have its link and address yet hear nothing for a minute (an upstream NAT or
+// firewall keeps ignoring the old source port after a link blip). HELLO keeps going from that port and never
+// gets an answer, so the line stays down until the stale state times out. A fresh socket is a fresh source
+// port. It only fires while another line is being heard, at most once per DeafRecycleInterval per line, and
+// never on a line that is parked, so the bond's last working line is never touched.
+const (
+	DeafRecycleAfter     = 5 * time.Second
+	DeafRecycleInterval  = 15 * time.Second
+	deafOtherHeardWithin = time.Second
+)
+
+// lineWantsTraffic reports whether uplink i is meant to carry traffic yet is not healthy: a line the policy
+// disables, or that is ready and heard within the silence limit, is left alone.
+func (c *Client) lineWantsTraffic(i int, now time.Time) bool {
+	for _, p := range c.sender.Paths(now) {
+		if p.Local != i {
+			continue
+		}
+		if p.Policy != nil && (p.Policy.Blocked || p.Policy.Role == bond.Never) {
+			return false
+		}
+		return !p.Healthy
+	}
+	return false
+}
+
+func (c *Client) deafWatchdog(now time.Time) {
+	for i := range c.conns {
+		if !c.avail[i] || c.lastRx[i].IsZero() || now.Sub(c.lastRx[i]) < DeafRecycleAfter ||
+			(!c.lastRecycle[i].IsZero() && now.Sub(c.lastRecycle[i]) < DeafRecycleInterval) {
+			continue
+		}
+		other := false
+		for j := range c.conns {
+			if j != i && c.avail[j] && !c.lastRx[j].IsZero() && now.Sub(c.lastRx[j]) < deafOtherHeardWithin {
+				other = true
+				break
+			}
+		}
+		if !other || !c.lineWantsTraffic(i, now) {
+			continue
+		}
+		silent := now.Sub(c.lastRx[i])
+		c.lastRecycle[i], c.lastRx[i] = now, now
+		if c.forceRebind == nil {
+			c.forceRebind = map[int]bool{}
+		}
+		c.forceRebind[i] = true
+		res := c.doRebind(rebindRequest{specs: append([]uplink.Spec(nil), c.specs...), avail: append([]bool(nil), c.avail...)})
+		if res.err == nil && len(res.errs) == 0 && c.cfg.OnDeafRecycle != nil {
+			c.cfg.OnDeafRecycle(i, silent)
+		}
+	}
+}
+
 // doRebind runs on the loop goroutine, which owns the socket slices.
 func (c *Client) doRebind(req rebindRequest) rebindResult {
 	var res rebindResult
 	now := hrclock.Now()
 	c.fo.standby = nil // its paths were built for the old adapter set; the next pass rebuilds it
 	for i, spec := range req.specs {
-		if spec == c.specs[i] && req.avail[i] == c.avail[i] {
+		forced := c.forceRebind[i]
+		delete(c.forceRebind, i)
+		if !forced && spec == c.specs[i] && req.avail[i] == c.avail[i] {
 			continue
 		}
 		live := req.avail[i]
