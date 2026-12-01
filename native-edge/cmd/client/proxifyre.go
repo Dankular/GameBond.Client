@@ -65,6 +65,7 @@ func newProxifyre(f proxifyreFlags, stack string, rawConfig []byte, log io.Write
 	var cfg struct {
 		CaptureMode string   `json:"capture_mode"`
 		Exclude     []string `json:"capture_exclude"`
+		BypassLAN   *bool    `json:"capture_bypass_lan"` // default true: local router/Starlink pages stay reachable
 		Executables []any    `json:"cod_executables"`
 	}
 	if err := json.Unmarshal(rawConfig, &cfg); err != nil {
@@ -80,7 +81,8 @@ func newProxifyre(f proxifyreFlags, stack string, rawConfig []byte, log io.Write
 	}
 	p.options = capture.StageOptions{Source: f.source, Directory: f.runtimeDir, Root: f.root, Stack: stack,
 		Extension: p.extension, Token: p.token, Mode: cfg.CaptureMode, Apps: cfg.Executables,
-		Carriers: []string{self}, HideWindow: hideWindow, Exclude: cfg.Exclude}
+		Carriers: []string{self}, HideWindow: hideWindow, Exclude: cfg.Exclude,
+		BypassLAN: cfg.BypassLAN == nil || *cfg.BypassLAN}
 	return p, nil
 }
 

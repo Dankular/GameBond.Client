@@ -39,6 +39,7 @@ type StageOptions struct {
 	ProxyArgs    []string // default --allow-not-admin
 	ReadyMarker  string   // default "ProxiFyre Service is running"
 	Exclude      []string // extra executables that must never be captured
+	BypassLAN    bool     // let traffic to private/LAN addresses (the home router, Starlink) bypass the capture
 }
 
 // Process is a started ProxiFyre child.
@@ -99,6 +100,7 @@ func WriteConfiguration(o StageOptions) (*Configuration, error) {
 		return nil, err
 	}
 	cfg.Excludes = dedupe(append(cfg.Excludes, o.Exclude...))
+	cfg.BypassLAN = o.BypassLAN
 	if o.Extension != "" {
 		for i := range cfg.Proxies {
 			cfg.Proxies[i].Username, cfg.Proxies[i].Password = AttributionUser, o.Token
