@@ -121,11 +121,21 @@ function renderQuality() {
   const rtts = paths.map(p => p.rtt_ms).filter(v => v != null), best = paths.slice().sort((a, b) => (a.rtt_ms ?? 1e9) - (b.rtt_ms ?? 1e9))[0];
   const lossPct = p => p?.quality?.Loss != null ? p.quality.Loss * 100 : null;
   const bondRtt = rtts.length ? Math.min(...rtts) : null, bondJit = best?.rtt_jitter_ms ?? null, bondLoss = paths.length ? Math.min(...paths.map(lossPct).filter(v => v != null), 100) : null;
-  const when = last?.at ? new Date(last.at * 1000) : null;
+  const ex = (d.exit?.servers || []).find(s => s.active), when = last?.at ? new Date(last.at * 1000) : null;
 
   const head = element('div', null, { class: 'cq-head' }); head.append(element('h3', 'Connection quality'));
   const run = action(st?.running ? 'Test running…' : 'Run speed test again', () => speedCall('start')); run.disabled = !running || internetBusy || !!st?.running; run.title = 'Re-runs the speed test across all links together';
-  head.append(run, element('span', when ? 'Measured at ' + when.toLocaleTimeString() + ' · ' + ago(last.at) : 'No speed test yet', { class: 'cq-when' })); qualityPanel.append(head);
+  const shareText = () => {
+    const stars = n => n == null ? 'n/a' : '★'.repeat(n) + '☆'.repeat(5 - n), f = v => v == null ? 'n/a' : v.toFixed(1);
+    return ['GameBond connection quality' + (when ? ' (measured ' + when.toLocaleString() + ')' : ''),
+      'Download ' + (last ? fmtMbps(last.down_mbps) : 'n/a') + ' · Upload ' + (last ? fmtMbps(last.up_mbps) : 'n/a'),
+      'Latency ' + f(bondRtt) + ' ms · Jitter ' + f(bondJit) + ' ms · Loss ' + f(bondLoss) + ' %',
+      'Streaming ' + stars(scoreStreaming(last?.down_mbps ?? null, bondLoss)) + ' · Gaming ' + stars(scoreGaming(bondRtt, bondJit, bondLoss)) + ' · Video calls ' + stars(scoreVideo(bondRtt, bondJit, bondLoss, last?.up_mbps ?? null)),
+      'Exit ' + (ex ? exitHostname(ex.address) + ' (' + ex.address + ')' : 'none'),
+      'Links ' + (d.transport?.paths || []).map(p => (p.name || p.slot) + ' ' + (p.healthy ? Math.round(p.rtt_ms) + ' ms' : 'down')).join(' · ')].join('\n');
+  };
+  const share = copyButton(shareText); share.title = 'Copy this result as text to share'; share.setAttribute('aria-label', 'Copy result');
+  head.append(run, share, element('span', when ? 'Measured at ' + when.toLocaleTimeString() + ' · ' + ago(last.at) : 'No speed test yet', { class: 'cq-when' })); qualityPanel.append(head);
 
   // 1+2: tiles
   const tiles = element('div', null, { class: 'cq-tiles' });
@@ -155,7 +165,7 @@ function renderQuality() {
   qualityPanel.append(boxCard);
 
   // 5: connection details (collapsible)
-  const ex = (d.exit?.servers || []).find(s => s.active), standby = (d.exit?.servers || []).filter(s => !s.active);
+  const standby = (d.exit?.servers || []).filter(s => !s.active);
   const [connCard, connBody] = qDetails('Connection details', ex ? 'via ' + exitHostname(ex.address) : '', false);
   const kv = element('div', null, { class: 'cq-kv' }), kvRow = (k, v) => kv.append(element('span', k), element('span', v));
   if (ex) {
