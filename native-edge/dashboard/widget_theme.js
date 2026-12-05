@@ -18,7 +18,7 @@ themeStyle.textContent = [
   'html[data-theme=dark] .stat,html[data-theme=dark] .issue-sec,html[data-theme=dark] fieldset,html[data-theme=dark] .topo-stat,html[data-theme=dark] .dev-card,html[data-theme=dark] .topo-svg{border-color:#2f343d}',
   'html[data-theme=dark] .issue-sec table td,html[data-theme=dark] .issue-sec table th{border-color:#22262d}',
   'html[data-theme=dark] dialog{background:#1c1f25;color:#d7dae0;border-color:#2f343d;box-shadow:0 12px 50px #000a}html[data-theme=dark] dialog::backdrop{background:#000a}',
-  'html[data-theme=dark] .graph-wrap{background:#10222a}',
+  'html[data-theme=dark] .graph-wrap{background:linear-gradient(#0f1a20,#0c161b)}',
   'html[data-theme=dark] .copy-btn{background:#1f232a;border-color:#343a44;color:#c4cad4}html[data-theme=dark] .copy-btn:hover{background:#272c35}',
   'html[data-theme=dark] .network-card small,html[data-theme=dark] .available,html[data-theme=dark] .help,html[data-theme=dark] .caption,html[data-theme=dark] th,html[data-theme=dark] .traffic-summary .extra,html[data-theme=dark] .issue-sec p.sub,html[data-theme=dark] .issue-sec table th,html[data-theme=dark] .fields label,html[data-theme=dark] .graph-message,html[data-theme=dark] .session,html[data-theme=dark] .journal-time,html[data-theme=dark] .journal-date,html[data-theme=dark] .dev-card .sub,html[data-theme=dark] .topo-stat span,html[data-theme=dark] .gauge span,html[data-theme=dark] .dev-grid h3{color:#8d95a3}',
   'html[data-theme=dark] .traffic-summary .total{color:#b6bfca}',
