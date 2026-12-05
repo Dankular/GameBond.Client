@@ -45,6 +45,9 @@ var widgetAdopt []byte
 //go:embed widget_internet.js
 var widgetInternet []byte
 
+//go:embed widget_quality.js
+var widgetQuality []byte
+
 //go:embed widget_cloudflare.js
 var widgetCloudflare []byte
 
@@ -81,6 +84,7 @@ func (s *Server) widgetPage(w http.ResponseWriter, r *http.Request) {
 	page = bytes.ReplaceAll(page, []byte("__ERRORS_SCRIPT__"), widgetErrors)
 	page = bytes.ReplaceAll(page, []byte("__ADOPT_SCRIPT__"), widgetAdopt)
 	page = bytes.ReplaceAll(page, []byte("__INTERNET_SCRIPT__"), widgetInternet)
+	page = bytes.ReplaceAll(page, []byte("__QUALITY_SCRIPT__"), widgetQuality)
 	page = bytes.ReplaceAll(page, []byte("__CLOUDFLARE_SCRIPT__"), widgetCloudflare)
 	page = bytes.ReplaceAll(page, []byte("__SECURITY_SCRIPT__"), widgetSecurity)
 	page = bytes.ReplaceAll(page, []byte("__SERVICES_SCRIPT__"), widgetServices)
