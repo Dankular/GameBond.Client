@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Dankular/GameBond.Core/bond"
 	"gamebond.local/nativeedge/uplink"
+	"github.com/Dankular/GameBond.Core/bond"
 )
 
 func waitReady(t *testing.T, c *Client, want int, within time.Duration) {

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"sync/atomic"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -12,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gamebond.local/nativeedge/capture"

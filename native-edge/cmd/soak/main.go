@@ -23,11 +23,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Dankular/GameBond.Core/bond"
 	"gamebond.local/nativeedge/client"
 	"gamebond.local/nativeedge/slo"
 	"gamebond.local/nativeedge/store"
 	"gamebond.local/nativeedge/uplink"
+	"github.com/Dankular/GameBond.Core/bond"
 )
 
 var (

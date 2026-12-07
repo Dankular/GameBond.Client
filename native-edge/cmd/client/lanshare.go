@@ -15,9 +15,9 @@ import (
 // receives every frame (the single-device behaviour).
 type sharedAdapters struct {
 	unknown unknownHook
-	open func(lan.DeviceConfig) (lan.FrameIO, error)
-	mu   sync.Mutex
-	m    map[string]*sharedAdapter
+	open    func(lan.DeviceConfig) (lan.FrameIO, error)
+	mu      sync.Mutex
+	m       map[string]*sharedAdapter
 }
 
 // unknownHook is told about a DHCP request from a device no view owns.

@@ -22,17 +22,23 @@ import (
 // the exit's network as is (own MAC, own DHCP) instead of terminated by the LAN gateway. The
 // adapter must not also appear in lan_devices or uplinks.
 type l2BridgeConfig struct {
-	Enabled           bool              `json:"enabled"`
-	Name              string            `json:"name"`
-	InterfaceID       string            `json:"interface_id"`
-	InterfaceName     string            `json:"interface_name"`
-	FrameMTU          int               `json:"frame_mtu"`
-	MACLimit          int               `json:"mac_limit"`
-	BroadcastPPS      float64           `json:"broadcast_pps"`
-	MulticastPPS      float64           `json:"multicast_pps"`
-	UnknownUnicastPPS float64           `json:"unknown_unicast_pps"`
-	TunnelVLAN        bond.L2VLANPolicy `json:"tunnel_vlan,omitempty"`
-	LANVLAN           bond.L2VLANPolicy `json:"lan_vlan,omitempty"`
+	Enabled       bool   `json:"enabled"`
+	Name          string `json:"name"`
+	InterfaceID   string `json:"interface_id"`
+	InterfaceName string `json:"interface_name"`
+	// InterfaceDescription, InterfaceAlias and InterfaceMAC describe the adapter without its GUID (Windows). When
+	// the adapter named by interface_id disappears (a replaced or re-enumerated USB adapter gets a new GUID) the
+	// client rebinds to the one adapter that matches them, instead of retrying a dead GUID forever.
+	InterfaceDescription string            `json:"interface_description,omitempty"`
+	InterfaceAlias       string            `json:"interface_alias,omitempty"`
+	InterfaceMAC         string            `json:"interface_mac,omitempty"`
+	FrameMTU             int               `json:"frame_mtu"`
+	MACLimit             int               `json:"mac_limit"`
+	BroadcastPPS         float64           `json:"broadcast_pps"`
+	MulticastPPS         float64           `json:"multicast_pps"`
+	UnknownUnicastPPS    float64           `json:"unknown_unicast_pps"`
+	TunnelVLAN           bond.L2VLANPolicy `json:"tunnel_vlan,omitempty"`
+	LANVLAN              bond.L2VLANPolicy `json:"lan_vlan,omitempty"`
 	// DHCP makes the client's gVisor link answer DHCP for the bridged device (fixed reservations
 	// only) instead of the exit. Omit it to leave DHCP to the exit.
 	DHCP *l2DHCPConfig `json:"dhcp,omitempty"`
@@ -163,8 +169,8 @@ func parseL2Bridge(raw json.RawMessage) (*l2BridgeConfig, error) {
 	if !c.Enabled {
 		return nil, nil
 	}
-	if c.InterfaceID == "" && c.InterfaceName == "" {
-		return nil, errors.New("l2_bridge needs interface_id (Windows) or interface_name (Linux)")
+	if c.InterfaceID == "" && c.InterfaceName == "" && c.InterfaceDescription == "" && c.InterfaceAlias == "" && c.InterfaceMAC == "" {
+		return nil, errors.New("l2_bridge needs interface_id, interface_description, interface_alias or interface_mac (Windows), or interface_name (Linux)")
 	}
 	if c.Name == "" {
 		c.Name = "l2-bridge"
@@ -344,11 +350,21 @@ var (
 
 // startL2Bridge keeps the bridged adapter open: an unplugged or failing adapter is retried every
 // five seconds and never stops the tunnel.
-func startL2Bridge(ctx context.Context, c *l2BridgeConfig, classifier *bond.Classifier, submit func(bond.QueuedPacket) bool, local lan.LocalHandler, counters *lan.LocalCounters, out func(map[string]any)) {
+func startL2Bridge(ctx context.Context, c *l2BridgeConfig, excludeAdapters []string, classifier *bond.Classifier, submit func(bond.QueuedPacket) bool, local lan.LocalHandler, counters *lan.LocalCounters, out func(map[string]any)) {
 	l2Configured.Store(true)
-	go holdPromiscuous(ctx, c.InterfaceID, out)
+	adapter := newBridgeAdapter(c, excludeAdapters)
+	go holdPromiscuous(ctx, adapter.ID, out)
 	go func() {
+		lastHealErr := ""
 		for ctx.Err() == nil {
+			// The configured adapter may have been replaced since the last attempt: find its successor.
+			if to, from, changed, herr := adapter.heal(); changed {
+				lastHealErr = ""
+				out(map[string]any{"status": "l2_bridge_adapter_rebound", "name": c.Name, "from": from, "to": to.ID, "alias": to.Alias, "description": to.Description})
+			} else if herr != nil && herr.Error() != lastHealErr {
+				lastHealErr = herr.Error()
+				out(map[string]any{"status": "l2_bridge_adapter_unresolved", "name": c.Name, "error": herr.Error()})
+			}
 			var reopenNow atomic.Bool // a deliberate reopen (link bounce, deaf tap) retries at once
 			if l2CaptureWait != nil {
 				l2CaptureWait(ctx)
@@ -357,7 +373,7 @@ func startL2Bridge(ctx context.Context, c *l2BridgeConfig, classifier *bond.Clas
 			if l2CaptureGen != nil {
 				captureGen = l2CaptureGen()
 			}
-			io, err := openFrameIO(lan.DeviceConfig{Name: c.Name, InterfaceID: c.InterfaceID, InterfaceName: c.InterfaceName})
+			io, err := openFrameIO(lan.DeviceConfig{Name: c.Name, InterfaceID: adapter.ID(), InterfaceName: c.InterfaceName})
 			if err == nil {
 				io = lan.NewThreadedIO(io, 0) // driver ioctls on their own goroutines, off the bridge's loop
 				b := lan.NewL2Bridge(lan.L2BridgeConfig{Name: c.Name, FrameMTU: c.FrameMTU, MACLimit: c.MACLimit,
@@ -398,7 +414,7 @@ func startL2Bridge(ctx context.Context, c *l2BridgeConfig, classifier *bond.Clas
 							// driver lost its binding although the wire is busy. Two silent windows in a row is
 							// proof, so reopen at once; if that was needed again soon after, the driver itself is
 							// wedged and the adapter is cycled.
-							if nic, ok := adapterRxPackets(c.InterfaceID); ok {
+							if nic, ok := adapterRxPackets(adapter.ID()); ok {
 								n := b.FramesRead()
 								if tapIsDeaf(nic-lastNIC, n-lastTap, lastNICOK) {
 									deafWindows++
@@ -410,7 +426,7 @@ func startL2Bridge(ctx context.Context, c *l2BridgeConfig, classifier *bond.Clas
 									reason := "adapter receiving but tap deaf"
 									if time.Since(lastDeafFix) < 2*time.Minute && time.Since(lastCycle) > 3*time.Minute {
 										lastCycle = time.Now()
-										if err := cycleBridgeAdapter(c.InterfaceID); err != nil {
+										if err := cycleBridgeAdapter(adapter.ID()); err != nil {
 											reason += "; adapter cycle failed: " + err.Error()
 										} else {
 											reason += "; adapter cycled"

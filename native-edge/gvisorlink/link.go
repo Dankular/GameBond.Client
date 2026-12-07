@@ -440,6 +440,11 @@ func (l *Link) ReceiveEthernet(frame []byte) bool {
 	if !active {
 		return false
 	}
+	if l.transitForBridge(frame) {
+		// Addressed to a bridged device, not to this stack: the bridge delivers it. Injecting it here too would let
+		// the forwarding stack send a second copy to the device (every downstream segment arrived twice).
+		return false
+	}
 	inject := untagPriority(frame)
 	pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(append([]byte(nil), inject...))})
 	l.eth.noteFrame(bondNIC, false, inject)
@@ -454,6 +459,19 @@ func (l *Link) ReceiveEthernet(frame []byte) bool {
 		return true
 	}
 	return ethernetIPv4Destination(frame) == l.clientIP
+}
+
+// transitForBridge reports whether frame is a unicast IPv4 frame for some other host on the virtual LAN: neither
+// addressed to the bond MAC nor to the client address. Broadcast, multicast and ARP always go to the stack.
+func (l *Link) transitForBridge(frame []byte) bool {
+	if len(frame) < ethernetHeaderSize || frame[0]&1 != 0 || string(frame[:6]) == string(bondMACBytes) || string(frame[:6]) == string(lanMACBytes) {
+		return false
+	}
+	dst := ethernetIPv4Destination(frame)
+	l.mu.Lock()
+	client := l.clientIP
+	l.mu.Unlock()
+	return dst.IsValid() && dst != client
 }
 
 // Close stops the packet pumps and closes the gVisor stack.

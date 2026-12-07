@@ -44,7 +44,7 @@ type DeviceConfig struct {
 	// Redundancy attaches the device through two adapters as a RedBox: "prp" (two parallel
 	// LANs, RCT trailer) or "hsr" (ring ends, HSR tag). The second adapter is named by
 	// RedundantInterfaceID (Windows) or RedundantInterfaceName (Linux). Empty: one adapter.
-	Redundancy                                      string
+	Redundancy                                   string
 	RedundantInterfaceID, RedundantInterfaceName string
 }
 

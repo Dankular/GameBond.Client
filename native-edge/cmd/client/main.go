@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -72,6 +73,7 @@ type fileConfig struct {
 	ParityRowsMax          int                          `json:"parity_rows_max"`
 	LinkPolicies           map[string]linkpolicy.Policy `json:"link_policies"` // keyed by interface index, as in Python
 	GameUDPPorts           []uint16                     `json:"game_udp_ports"`
+	PriorityHosts          []string                     `json:"priority_hosts"` // devices (a console behind the L2 bridge) whose UDP is always game-priority and always duplicated
 	LossTracking           bool                         `json:"loss_tracking"`
 	LabMode                bool                         `json:"lab_mode"`
 	DelayControl           bool                         `json:"delay_control"`
@@ -86,6 +88,7 @@ type fileConfig struct {
 	AdaptiveQoS            json.RawMessage              `json:"adaptive_qos"`
 	ClientTunnelIP         string                       `json:"client_tunnel_ip"`
 	LANDevices             json.RawMessage              `json:"lan_devices"`
+	LocalExit              json.RawMessage              `json:"local_exit"`   // optional: listed bridged devices exit through one of this PC's own lines
 	L2Bridge               json.RawMessage              `json:"l2_bridge"`    // optional: bridge one adapter onto the exit network as Ethernet frames
 	VLANUplinks            json.RawMessage              `json:"vlan_uplinks"` // optional: one trunk cable carrying a WAN per VLAN (multi-WAN router)
 	Hotspot                json.RawMessage              `json:"hotspot"`
@@ -330,6 +333,15 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 	if err != nil {
 		return err
 	}
+	configuredPriorityHosts := make([]netip.Addr, 0, len(cfg.PriorityHosts))
+	for _, s := range cfg.PriorityHosts {
+		a, perr := netip.ParseAddr(strings.TrimSpace(s))
+		if perr != nil || !a.Is4() {
+			return fmt.Errorf("priority_hosts: %q is not an IPv4 address", s)
+		}
+		configuredPriorityHosts = append(configuredPriorityHosts, a)
+	}
+	classifier.SetPriorityHosts(configuredPriorityHosts)
 	gamePorts := map[uint16]bool{}
 	for _, p := range cfg.GameUDPPorts {
 		gamePorts[p] = true
@@ -481,7 +493,7 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 				break
 			}
 		}
-		classifier.SetPriorityHosts(lanMgr.deviceIPs())
+		classifier.SetPriorityHosts(append(append([]netip.Addr{}, configuredPriorityHosts...), lanMgr.deviceIPs()...))
 		lanMgr.out = func(m map[string]any) { b, _ := json.Marshal(m); fmt.Println(string(b)) }
 		defer lanMgr.close()
 	}
@@ -641,6 +653,7 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 	startStackView(ctx, gvisorLink, *stackViewPath)
 	startGateway(ctx, gvisorLink, *gatewayDirFlag)
 	startLANForwards(ctx, gvisorLink, filepath.Join(*rootFlag, ".runtime"), func(format string, args ...any) { fmt.Fprintf(logOut, format+"\n", args...) })
+	startLANUDPForwards(ctx, gvisorLink, filepath.Join(*rootFlag, ".runtime"), func(format string, args ...any) { fmt.Fprintf(logOut, format+"\n", args...) })
 	defer gvisorLink.Close()
 	if sr != nil {
 		sr.run(ctx, sloOpts, routed, c.Snapshot, func() []bond.Alarm {
@@ -662,19 +675,36 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 		go rdns.run(ctx, c.Snapshot, func(m string) { fmt.Fprintln(logOut, m) })
 	}
 	bridge.Uplink = routed
+	localExits := &localExitHolder{}
+	if _, lerr := localExits.apply(cfg.LocalExit, specs); lerr != nil {
+		return lerr
+	}
+	defer localExits.close()
+	localHandler := func(frame []byte) ([]byte, bool) { return localExits.handle(frame, gvisorLink.HandleLANFrame) }
+	hot := &hotReloader{path: *configPath, specs: specs, applied: cfg, lx: localExits, setStrip: c.SetStripeAbove,
+		out: func(m map[string]any) { b, _ := json.Marshal(m); fmt.Println(string(b)) }}
+	hotReload.Store(hot)
+	go hot.run(ctx)
 	if l2cfg != nil {
 		if segStore != nil {
 			startSegmentState(ctx, l2cfg, segStore, func(format string, args ...any) { fmt.Fprintf(logOut, format+"\n", args...) })
 		}
 		l2CaptureWait, l2CaptureGen = proxy.waitSettled, proxy.generation
-		startL2Bridge(ctx, l2cfg, classifier, routed.Submit, gvisorLink.HandleLANFrame, gvisorLink.Counters(), func(m map[string]any) { b, _ := json.Marshal(m); fmt.Println(string(b)) })
+		startL2Bridge(ctx, l2cfg, cfg.InterfaceIDs, classifier, routed.Submit, localHandler, gvisorLink.Counters(), func(m map[string]any) { b, _ := json.Marshal(m); fmt.Println(string(b)) })
 	}
+	// Wire usage is always counted so link_usage in the status file is real; limits (and the policy push) apply
+	// only when link_policies is configured.
 	var meter *linkpolicy.Meter
-	if len(cfg.LinkPolicies) > 0 {
+	enforcePolicies := len(cfg.LinkPolicies) > 0
+	{
 		keys := make([]string, len(specs))
 		policies := make([]linkpolicy.Policy, len(specs))
 		for i := range specs {
 			keys[i] = policyKey(cfg, i) // adapter index as in the Python config, else the uplink slot
+			if !enforcePolicies {
+				policies[i] = linkpolicy.Default()
+				continue
+			}
 			p, ok := cfg.LinkPolicies[keys[i]]
 			if !ok {
 				return fmt.Errorf("link_policies has no entry for uplink %d (key %q)", i, keys[i])
@@ -685,10 +715,15 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 			policies[i] = p
 		}
 		ledger, err := linkpolicy.OpenLedger(*usagePath)
-		if err != nil {
+		switch {
+		case err == nil:
+			meter = linkpolicy.NewMeter(ledger, keys, policies)
+		case enforcePolicies:
 			return err
+		default:
+			// Counting only: an unreadable ledger must not stop the client from starting.
+			fmt.Fprintln(logOut, "link usage ledger unavailable, usage not counted:", err)
 		}
-		meter = linkpolicy.NewMeter(ledger, keys, policies)
 	}
 	if err = stack.Start(); err != nil {
 		return err
@@ -810,7 +845,7 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 				}
 				if policies, changed, err := meter.Update(wire); err != nil {
 					fmt.Fprintln(logOut, "usage metering failed:", err)
-				} else if changed {
+				} else if publishLinkUsage(meter); changed && enforcePolicies {
 					if err := c.SetPolicies(policies); err != nil {
 						fmt.Fprintln(logOut, "policy update failed:", err)
 					}
@@ -955,9 +990,9 @@ func statusDocument(cfg fileConfig, peer netip.AddrPort, created time.Time, s cl
 		"build": buildinfo.Map("client"), "state": state, "error": nil, "peer": []any{peer.Addr().String(), peer.Port()}, "backend": "go",
 		"transport": map[string]any{"paths": paths, "receive": s.Receiver, "send": s.Sender, "reorder": s.Reorder, "queue": s.Queue, "loop": s.Loop, "outages": s.Outages},
 		"versions":  map[string]any{"client": s.ClientVersion, "server": s.ServerVersion, "server_state": s.ServerState},
-		"runtime":   runtimeStats(), "stack_write": b.Out.Timing(),
+		"runtime":   runtimeStats(), "rx_gaps": client.RxGapStats(), "stack_write": b.Out.Timing(),
 		"packets": map[string]any{"outbound": b.Outbound.Load(), "injected": b.Injected.Load(), "dropped": b.Dropped.Load(), "malformed": b.Malformed.Load()},
-		"dish":    dishStatusDoc(), "qos": s.QoS, "gateway_provisioning": s.Provisioning, "link_usage": map[string]any{}, "lan_devices": l.status(), "l2_bridge": l2Status(), "vlan_uplinks": vlanStatus(), "local_networks": localMgr.status(), "device_usage": l.usageStatus(), "lan_access": l.accessStatus(), "alarms": alarms, "loss_causes": lossCauses(s), "exit": exitStatusDoc(s.Exit)}
+		"dish":    dishStatusDoc(), "qos": s.QoS, "gateway_provisioning": s.Provisioning, "link_usage": linkUsageDoc(), "lan_devices": l.status(), "l2_bridge": l2Status(), "local_exit": localExitStatusDoc(), "hot_reload": hotReloadStatusDoc(), "vlan_uplinks": vlanStatus(), "local_networks": localMgr.status(), "device_usage": l.usageStatus(), "lan_access": l.accessStatus(), "alarms": alarms, "loss_causes": lossCauses(s), "exit": exitStatusDoc(s.Exit)}
 	if l != nil && l.hotspot != nil {
 		doc["hotspot"] = l.hotspot.Status(time.Now())
 	}

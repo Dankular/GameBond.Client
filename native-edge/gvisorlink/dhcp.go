@@ -441,7 +441,7 @@ func (l *Link) HandleLANFrame(frame []byte) ([]byte, bool) {
 	if !serving {
 		return nil, false
 	}
-	if client.IsValid() && (dnsFrame(frame, client) || arpForClient(frame, client) || tcpForClient(frame, client)) {
+	if client.IsValid() && (dnsFrame(frame, client) || arpForClient(frame, client) || tcpForClient(frame, client) || udpForClient(frame, client)) {
 		l.injectLAN(frame)
 		return nil, true
 	}

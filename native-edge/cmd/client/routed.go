@@ -4,8 +4,8 @@ import (
 	"path/filepath"
 	"sync/atomic"
 
-	"github.com/Dankular/GameBond.Core/bond"
 	"gamebond.local/nativeedge/gvisorlink"
+	"github.com/Dankular/GameBond.Core/bond"
 )
 
 // gbUplink is what the routed uplink needs from the GameBond client.

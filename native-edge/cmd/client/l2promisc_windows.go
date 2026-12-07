@@ -26,7 +26,7 @@ const sioRcvAll = 0x98000001
 // after the link has gone down (an adapter restart clears the hardware filter) or the address has
 // changed; opening and closing sockets on a timer reprograms the receive filter of a USB adapter
 // over and over, which is not something to do to a live bridge.
-func holdPromiscuous(ctx context.Context, interfaceID string, out func(map[string]any)) {
+func holdPromiscuous(ctx context.Context, interfaceID func() string, out func(map[string]any)) {
 	var fd windows.Handle = windows.InvalidHandle
 	var heldIP netip.Addr
 	closeHeld := func() {
@@ -49,7 +49,7 @@ func holdPromiscuous(ctx context.Context, interfaceID string, out func(map[strin
 		lastErr = err.Error()
 	}
 	for ctx.Err() == nil {
-		ip, up, idx, ok := adapterState(interfaceID)
+		ip, up, idx, ok := adapterState(interfaceID())
 		if ok && up {
 			mgr.Up()
 		}
@@ -62,7 +62,7 @@ func holdPromiscuous(ctx context.Context, interfaceID string, out func(map[strin
 		}
 		switch {
 		case !ok || !up:
-			if alias, err := adapterAlias(interfaceID); err == nil {
+			if alias, err := adapterAlias(interfaceID()); err == nil {
 				if act := mgr.Observe(alias, !ok); act != "" {
 					out(map[string]any{"status": "l2_adapter_managed", "adapter": alias, "action": act})
 				}

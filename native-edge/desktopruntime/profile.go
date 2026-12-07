@@ -26,7 +26,7 @@ type Profile struct {
 
 type Plan struct {
 	Root, Client, Config, Key, Netstack, Metadata, Status, Usage string
-	Proxifyre                                         bool
+	Proxifyre                                                    bool
 }
 
 func Resolve(root, path string) string {

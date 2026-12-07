@@ -17,7 +17,7 @@ const (
 	onlineWindow = 2 * time.Minute
 	// attentionWindow is how long an unanswered frame keeps flagging its device.
 	attentionWindow = 10 * time.Minute
-	idleWindow   = 15 * time.Minute
+	idleWindow      = 15 * time.Minute
 )
 
 // ---- joined model -----------------------------------------------------------------------------
@@ -107,6 +107,7 @@ func (v *StackView) build() *model {
 	}
 	m.joinDevices()
 	m.findConflicts()
+	v.events.observe(m.now, m.devices)
 	return m
 }
 
@@ -495,7 +496,8 @@ func (v *StackView) deviceFrom(m *model, all DevicesView, flows []FlowRow, mac s
 		return DeviceDetail{}, false
 	}
 	out := DeviceDetail{Neighbors: []ARPEntry{}, FlowRows: []FlowRow{}, Events: []any{}, Leases: []LeaseRow{},
-		Notes: append(deviceNotes(), "events: the event ring buffer is not implemented yet; always empty")}
+		Notes: deviceNotes()}
+	out.Events = v.events.list(mac)
 	for _, d := range all.Devices {
 		if d.MAC == mac {
 			out.Device = d

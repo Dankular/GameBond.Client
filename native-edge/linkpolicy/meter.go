@@ -18,6 +18,19 @@ func NewMeter(l *Ledger, keys []string, policies []Policy) *Meter {
 	return &Meter{Ledger: l, Keys: keys, Policies: policies, prev: make([][2]uint64, len(keys))}
 }
 
+// UsageByKey is each uplink's current usage by ledger key, for the status file.
+func (m *Meter) UsageByKey() map[string]Usage {
+	out := make(map[string]Usage, len(m.Keys))
+	for i, key := range m.Keys {
+		p := Default()
+		if i < len(m.Policies) {
+			p = m.Policies[i]
+		}
+		out[key] = m.Ledger.Usage(key, p)
+	}
+	return out
+}
+
 // Update takes the cumulative (upload, download) wire bytes per uplink and
 // returns the operational policies and whether they differ from the last call.
 func (m *Meter) Update(wire [][2]uint64) ([]bond.PathPolicy, bool, error) {

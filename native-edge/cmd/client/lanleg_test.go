@@ -193,7 +193,10 @@ func TestUnknownDeviceAskAcceptBlockAndAuto(t *testing.T) {
 	if len(m.accessStatus().(map[string]any)["pending"].([]lan.Pending)) != 0 {
 		t.Fatal("decided device still pending")
 	}
-	lan.UpdateAccess(path, func(a *lan.Access) error { a.Block(lan.AccessEntry{MAC: "02:00:00:00:00:09", Name: "Guest"}); return nil })
+	lan.UpdateAccess(path, func(a *lan.Access) error {
+		a.Block(lan.AccessEntry{MAC: "02:00:00:00:00:09", Name: "Guest"})
+		return nil
+	})
 	m.access.mtime = time.Time{}
 	m.processAccess()
 	if len(m.all()) != 1 {

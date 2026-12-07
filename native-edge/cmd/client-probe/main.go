@@ -18,8 +18,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Dankular/GameBond.Core/bond"
 	"gamebond.local/nativeedge/hrclock"
+	"github.com/Dankular/GameBond.Core/bond"
 )
 
 type config struct {

@@ -380,6 +380,8 @@ type failoverState struct {
 	// stack's path totals at the previous sample (a new stack after a switch starts from zero).
 	traffic        map[netip.AddrPort]*[2]uint64
 	lastTX, lastRX uint64
+	// overSince is when the active exit's load report first crossed the overload line (zero while it is under it).
+	overSince time.Time
 }
 
 // serverAddr is the active server; the carrier readers call it from their own goroutines.
@@ -665,6 +667,11 @@ func (c *Client) failoverTick(now time.Time) error {
 		// Slow path: long silence confirmed by the health breaker needs no same-uplink proof.
 		if slow != nil && f.silent >= activeTimeout && activeInfo.health.state == "open" {
 			return c.promote(slow, now, failReason(slow)+" ("+describeHearing(f.activeHeard, slow.heard, live, now)+")", true)
+		}
+	}
+	if f.silent < f.fast {
+		if target, reason := c.overloadTarget(now); target != nil {
+			return c.promote(target, now, reason, false)
 		}
 	}
 	if c.cfg.AutoBestExit && !c.cfg.ExitFlowBalance && f.silent < f.fast && !f.evalAt.IsZero() && !now.Before(f.evalAt) {

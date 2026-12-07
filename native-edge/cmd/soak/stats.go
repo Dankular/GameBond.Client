@@ -64,16 +64,16 @@ func wilsonUpper(k, n uint64) float64 {
 
 // window is one injected fault.
 type window struct {
-	ID         int       `json:"id"`
-	Class      string    `json:"class"`
-	Link       int       `json:"link"` // -1 when not tied to one link
-	Detail     string    `json:"detail"`
-	Start      time.Time `json:"start"`
-	End        time.Time `json:"end"` // zero while active
-	Skipped    string    `json:"skipped,omitempty"`
+	ID         int                `json:"id"`
+	Class      string             `json:"class"`
+	Link       int                `json:"link"` // -1 when not tied to one link
+	Detail     string             `json:"detail"`
+	Start      time.Time          `json:"start"`
+	End        time.Time          `json:"end"` // zero while active
+	Skipped    string             `json:"skipped,omitempty"`
 	Counts     map[string]*counts `json:"probes"`
-	BlackoutMS float64   `json:"blackout_ms"` // longest run with no answered game probe during the fault
-	RecoverMS  float64   `json:"recover_after_clear_ms"`
+	BlackoutMS float64            `json:"blackout_ms"` // longest run with no answered game probe during the fault
+	RecoverMS  float64            `json:"recover_after_clear_ms"`
 }
 
 type gap struct {

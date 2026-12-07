@@ -1,0 +1,4 @@
+# Govee H6076 (10.78.0.13): scan 4001, control 4003; the light replies to port 4002.
+# Ports match HomeNet's GoveeLan.relay_ports: scan 40000+2N, control 40000+2N+1 (N = 13).
+127.0.0.1:40026=10.78.0.13:4001 reply=4002
+127.0.0.1:40027=10.78.0.13:4003 reply=4002

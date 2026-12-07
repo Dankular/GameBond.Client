@@ -127,6 +127,7 @@ type Client struct {
 	submit           chan bond.QueuedPacket
 	policies         chan []bond.PathPolicy
 	hints            chan pathHintMsg
+	stripe           chan float64 // runtime stripe threshold changes, applied by the loop
 	once             sync.Once
 	mu               sync.Mutex
 	snapshot         Snapshot
@@ -228,7 +229,7 @@ func New(cfg Config) (*Client, error) {
 	if cfg.ExitFlowBalance && len(cfg.Backups) == 0 {
 		return nil, fmt.Errorf("%w: exit flow balancing requires at least one backup exit", ErrConfig)
 	}
-	c := &Client{cfg: cfg, incoming: make(chan inbound, 1024), submit: make(chan bond.QueuedPacket, 4096), policies: make(chan []bond.PathPolicy, 4), hints: make(chan pathHintMsg, 16), rebind: make(chan rebindRequest), done: make(chan struct{}), specs: append([]uplink.Spec(nil), cfg.Uplinks...)}
+	c := &Client{cfg: cfg, incoming: make(chan inbound, 1024), submit: make(chan bond.QueuedPacket, 4096), policies: make(chan []bond.PathPolicy, 4), hints: make(chan pathHintMsg, 16), stripe: make(chan float64, 4), rebind: make(chan rebindRequest), done: make(chan struct{}), specs: append([]uplink.Spec(nil), cfg.Uplinks...)}
 	c.ecnConns = make([]bool, len(cfg.Uplinks))
 	now := hrclock.Now()
 	c.initFailover(now)
@@ -477,6 +478,8 @@ func (c *Client) Run(ctx context.Context) error {
 			if err := c.recv.SetClientLinkPolicies(policies, hrclock.Now()); err != nil {
 				return err
 			}
+		case mbps := <-c.stripe:
+			c.sender.SetStripeAbove(mbps)
 		case req := <-c.rebind:
 			req.reply <- c.doRebind(req)
 		case <-idle:
@@ -620,6 +623,21 @@ func (c *Client) SetPolicies(policies []bond.PathPolicy) error {
 	}
 }
 
+// SetStripeAbove changes, while running, the sustained Mbit/s above which a bulk flow is striped across lines
+// instead of duplicated (0 duplicates everything). The loop applies it, so the sender is never touched from
+// another goroutine; duplication, dedup and recovery are unchanged.
+func (c *Client) SetStripeAbove(mbps float64) error {
+	if mbps < 0 {
+		return ErrConfig
+	}
+	select {
+	case c.stripe <- mbps:
+		return nil
+	default:
+		return errors.New("client: stripe update queue full")
+	}
+}
+
 type pathHintMsg struct {
 	uplink   int
 	degraded bool
@@ -669,8 +687,11 @@ func (c *Client) startReader(ctx context.Context, i int, conn *net.UDPConn, sock
 				if err != nil {
 					return
 				}
+				noteRxRead(i)
+				sent := time.Now()
 				select {
 				case c.incoming <- inbound{local: i, frame: append([]byte(nil), buf[:n]...), endpoint: from, outerECN: ecn, hasECN: hasECN}:
+					noteRxBlock(i, time.Since(sent))
 				case <-ctx.Done():
 					return
 				}
@@ -681,8 +702,11 @@ func (c *Client) startReader(ctx context.Context, i int, conn *net.UDPConn, sock
 			if err != nil {
 				return
 			}
+			noteRxRead(i)
+			sent := time.Now()
 			select {
 			case c.incoming <- inbound{local: i, frame: append([]byte(nil), buf[:n]...), endpoint: from}:
+				noteRxBlock(i, time.Since(sent))
 			case <-ctx.Done():
 				return
 			}

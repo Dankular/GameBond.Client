@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Dankular/GameBond.Core/bond"
 	"gamebond.local/nativeedge/carrier"
 	"gamebond.local/nativeedge/uplink"
+	"github.com/Dankular/GameBond.Core/bond"
 )
 
 // gate is a UDP forwarder between the client and the server that can drop

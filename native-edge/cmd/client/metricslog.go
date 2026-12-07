@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/Dankular/GameBond.Core/bond"
 	"gamebond.local/nativeedge/client"
+	"github.com/Dankular/GameBond.Core/bond"
 )
 
 // metricsLog is the transport's flight recorder: one JSON line per sample with

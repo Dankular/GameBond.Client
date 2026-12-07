@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"net/netip"
 
-	"gamebond.local/nativeedge/lan"
 	"gamebond.local/nativeedge/appconfig"
+	"gamebond.local/nativeedge/lan"
 )
 
 func typedValue(value any, into any) error {

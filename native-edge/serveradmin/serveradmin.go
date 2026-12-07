@@ -323,13 +323,13 @@ var securityPaths = map[string]string{
 	"/api/security/catalog": "GET",
 	"/api/security/action":  "POST",
 	// Server services the Security page manages: backup and restore, traffic history, remote access.
-	"/api/backup":                   "GET",
-	"/api/backup/validate":          "POST",
-	"/api/backup/restore":           "POST",
-	"/api/traffic/history":          "GET",
-	"/api/remote-access":            "GET",
-	"/api/remote-access/config":     "GET",
-	"/api/remote-access/peers":      "POST",
+	"/api/backup":                     "GET",
+	"/api/backup/validate":            "POST",
+	"/api/backup/restore":             "POST",
+	"/api/traffic/history":            "GET",
+	"/api/remote-access":              "GET",
+	"/api/remote-access/config":       "GET",
+	"/api/remote-access/peers":        "POST",
 	"/api/remote-access/peers/remove": "POST",
 }
 

@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Dankular/GameBond.Core/bond"
 	"gamebond.local/nativeedge/client"
+	"github.com/Dankular/GameBond.Core/bond"
 )
 
 func TestMetricsLogRecordsPathsAndRotates(t *testing.T) {

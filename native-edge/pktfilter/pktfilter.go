@@ -18,14 +18,14 @@ import (
 )
 
 const (
-	FileDeviceNDISRD  = 0x8300
-	IoctlIndex        = 0x830
-	AdapterListSize   = 32
-	AdapterNameSize   = 256
-	EtherAddrLength   = 6
-	MaxFrameBuffer    = 9014
-	MstcpSentTunnel   = 0x1
-	MstcpRecvTunnel   = 0x2
+	FileDeviceNDISRD = 0x8300
+	IoctlIndex       = 0x830
+	AdapterListSize  = 32
+	AdapterNameSize  = 256
+	EtherAddrLength  = 6
+	MaxFrameBuffer   = 9014
+	MstcpSentTunnel  = 0x1
+	MstcpRecvTunnel  = 0x2
 	// MstcpFilterDirect keeps promiscuous frames destined for foreign MACs
 	// out of the Windows TCP/IP stack while the tunnel client still receives
 	// them through NDISRD. Without this, SIO_RCVALL makes Windows process a

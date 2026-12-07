@@ -51,7 +51,7 @@ type L2Bridge struct {
 
 	localReply atomic.Uint64
 	macMu      sync.Mutex
-	macs  map[[6]byte]*macStat // per-MAC activity of the devices behind the adapter (bounded by maxMACStats)
+	macs       map[[6]byte]*macStat // per-MAC activity of the devices behind the adapter (bounded by maxMACStats)
 }
 
 // SetLocalCounters attaches the counters the local handler fills, so the bridge stats show frames
@@ -141,8 +141,8 @@ func (b *L2Bridge) FromAdapter(frame []byte) {
 				if err := b.io.Write(padWire(reply)); err != nil {
 					b.writeErr.Add(1)
 				} else {
-						b.localReply.Add(1)
-					}
+					b.localReply.Add(1)
+				}
 			}
 			return
 		}
@@ -333,6 +333,9 @@ func (b *L2Bridge) Stats() map[string]any {
 		"drop_other": st.DropOther, "drop_bpdu_guard": st.DropBPDUGuard, "drop_vlan": st.DropVLAN, "drop_ra_guard": st.DropRAGuard,
 		"drop_source_guard": st.DropSourceGuard, "drop_copp": st.DropCoPP, "drop_unauthorized": st.DropUnauthorized, "drop_rstp": st.DropRSTP,
 		"bpdu_guards": st.BPDUGuards, "loop_holds": st.LoopHolds, "multicast_groups": st.MulticastGroups, "multicast_members": st.MulticastMembers,
+	}
+	if t, ok := b.io.(*ThreadedIO); ok {
+		m["adapter_tx_dropped"], m["adapter_rx_dropped"] = t.TxDropped.Load(), t.RxDropped.Load()
 	}
 	if c := b.counters.Load(); c != nil {
 		for k, v := range c.Snapshot() {

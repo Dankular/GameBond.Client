@@ -31,6 +31,8 @@ type StackView struct {
 	bridge atomic.Pointer[func() *lan.L2Bridge]
 	push   atomic.Pointer[func() map[string]any]
 	seg    atomic.Pointer[func() *segstate.Store]
+	// events remembers what changed on each device between model builds.
+	events deviceEvents
 }
 
 // View returns the link's snapshot API. It is created once and shared.

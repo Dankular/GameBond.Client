@@ -1,9 +1,9 @@
 package main
 
 import (
-	"time"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/Dankular/GameBond.Core/bond"
 )

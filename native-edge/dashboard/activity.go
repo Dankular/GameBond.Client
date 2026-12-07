@@ -1,8 +1,8 @@
 package dashboard
 
 import (
-	"github.com/Dankular/GameBond.Core/hwmon"
 	"gamebond.local/nativeedge/uplink"
+	"github.com/Dankular/GameBond.Core/hwmon"
 	"time"
 )
 
