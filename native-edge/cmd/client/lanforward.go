@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -22,6 +23,10 @@ import (
 // A target written "host:ADDR:PORT" is dialed by this process through the Windows network stack instead of the
 // bridged LAN, for a device on the PC's own network such as the line-0 router (127.0.0.1:8083=host:192.168.0.1:80).
 // Only private addresses are accepted. The client is excluded from application capture, so that dial is direct.
+//
+// A target written "mac:AA:BB:CC:DD:EE:FF:PORT" follows the device instead of an address: every connection looks the
+// MAC up in the live neighbor table and dials whatever address that MAC currently answers on, so a device that
+// renews onto another lease is still reached without editing this file or restarting the client.
 //
 // Each accepted connection is dialed from the client's own gVisor stack through the virtual LAN NIC, so it
 // works while the tunnel is up and needs nothing from the Windows network stack. The listener must be a
@@ -40,6 +45,17 @@ func startLANForwards(ctx context.Context, link *gvisorlink.Link, dir string, lo
 		listen, target, ok := strings.Cut(line, "=")
 		if !ok {
 			logf("lan-forward: ignored %q (want listen=target)", line)
+			continue
+		}
+		if mac, port, isMAC, err := parseMACTarget(target); isMAC {
+			if err != nil {
+				logf("lan-forward: ignored %q: %v", line, err)
+				continue
+			}
+			if ln := listenForward(ctx, strings.TrimSpace(listen), line, logf); ln != nil {
+				logf("lan-forward: %s -> %s:%d (resolved by MAC at connect time)", ln.Addr(), mac, port)
+				go acceptMACForwards(ctx, ln, link, mac, port, logf)
+			}
 			continue
 		}
 		to, direct, err := parseForwardTarget(target)
@@ -111,8 +127,175 @@ func forwardLAN(ctx context.Context, link *gvisorlink.Link, local net.Conn, to n
 		return
 	}
 	defer remote.Close()
+	pipeConns(local, remote)
+}
+
+// pipeConns relays bytes both ways until either side closes.
+func pipeConns(local, remote net.Conn) {
 	done := make(chan struct{}, 2)
 	go func() { io.Copy(remote, local); done <- struct{}{} }()
 	go func() { io.Copy(local, remote); done <- struct{}{} }()
 	<-done
+}
+
+// listenForward opens a loopback-only listener for one forward line, or returns nil after logging why not.
+func listenForward(ctx context.Context, listen, line string, logf func(string, ...any)) net.Listener {
+	host, _, err := net.SplitHostPort(listen)
+	if ip := net.ParseIP(host); err != nil || ip == nil || !ip.IsLoopback() {
+		logf("lan-forward: ignored %q: the listener must be a loopback address", line)
+		return nil
+	}
+	ln, err := net.Listen("tcp", listen)
+	if err != nil {
+		logf("lan-forward: listen %s: %v", listen, err)
+		return nil
+	}
+	go func() {
+		<-ctx.Done()
+		ln.Close()
+	}()
+	return ln
+}
+
+// dhcpView reads the reservations and leases; a variable so tests can supply one.
+var dhcpView = func(link *gvisorlink.Link) gvisorlink.DHCPView { return link.View().DHCP() }
+
+// neighborEntries reads the live neighbor table; a variable so tests can supply one.
+var neighborEntries = func(link *gvisorlink.Link) []gvisorlink.ARPEntry { return link.View().ARP().Entries }
+
+func acceptMACForwards(ctx context.Context, ln net.Listener, link *gvisorlink.Link, mac string, port uint16, logf func(string, ...any)) {
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		go func() {
+			defer c.Close()
+			cands := candidateAddrs(neighborEntries(link), dhcpView(link), mac)
+			if len(cands) == 0 {
+				logf("lan-forward: no known address for %s", mac)
+				fmt.Fprintf(c, "HTTP/1.0 502 Bad Gateway\r\nContent-Type: text/plain\r\n\r\nno known address for %s on the bridged LAN\r\n", mac)
+				return
+			}
+			// A MAC can answer on several addresses (a Wi-Fi station bridge presents the devices behind it under its
+			// own MAC), so try each candidate and keep the first that accepts the connection.
+			var lastErr error
+			for _, addr := range cands {
+				dctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+				remote, err := link.DialLAN(dctx, netip.AddrPortFrom(addr, port))
+				cancel()
+				if err != nil {
+					lastErr = err
+					continue
+				}
+				defer remote.Close()
+				pipeConns(c, remote)
+				return
+			}
+			logf("lan-forward: %s: no candidate accepted port %d (%d tried): %v", mac, port, len(cands), lastErr)
+			fmt.Fprintf(c, "HTTP/1.0 502 Bad Gateway\r\nContent-Type: text/plain\r\n\r\n%s did not accept port %d on any of %d known addresses: %v\r\n", mac, port, len(cands), lastErr)
+		}()
+	}
+}
+
+// parseMACTarget recognizes "mac:AA:BB:CC:DD:EE:FF:PORT". isMAC is false for every other target form.
+func parseMACTarget(target string) (mac string, port uint16, isMAC bool, err error) {
+	rest, ok := strings.CutPrefix(strings.TrimSpace(target), "mac:")
+	if !ok {
+		return "", 0, false, nil
+	}
+	i := strings.LastIndex(rest, ":")
+	if i < 0 {
+		return "", 0, true, fmt.Errorf("bad mac target %q (want mac:AA:BB:CC:DD:EE:FF:PORT)", target)
+	}
+	hw, err := net.ParseMAC(strings.ReplaceAll(rest[:i], "-", ":"))
+	if err != nil || len(hw) != 6 {
+		return "", 0, true, fmt.Errorf("bad MAC in %q", target)
+	}
+	var n int
+	if _, err := fmt.Sscanf(rest[i+1:], "%d", &n); err != nil || n < 1 || n > 65535 {
+		return "", 0, true, fmt.Errorf("bad port in %q", target)
+	}
+	return hw.String(), uint16(n), true, nil
+}
+
+// rankMAC lists the addresses a MAC answers on in the neighbor table, best first: reachable, then delay/probe, then
+// stale, freshest first within a state. Failed and incomplete entries never appear.
+func rankMAC(entries []gvisorlink.ARPEntry, mac string) []netip.Addr {
+	rank := func(state string) int {
+		switch state {
+		case "reachable", "permanent", "static":
+			return 0
+		case "delay", "probe":
+			return 1
+		case "stale":
+			return 2
+		}
+		return -1
+	}
+	type cand struct {
+		addr netip.Addr
+		rank int
+		age  int64
+	}
+	var cands []cand
+	for _, e := range entries {
+		if e.NIC != "lan" || !strings.EqualFold(strings.ReplaceAll(e.MAC, "-", ":"), mac) {
+			continue
+		}
+		addr, err := netip.ParseAddr(e.IP)
+		if r := rank(e.State); err == nil && addr.Is4() && r >= 0 {
+			cands = append(cands, cand{addr, r, e.AgeSeconds})
+		}
+	}
+	sort.SliceStable(cands, func(i, j int) bool {
+		if cands[i].rank != cands[j].rank {
+			return cands[i].rank < cands[j].rank
+		}
+		return cands[i].age < cands[j].age
+	})
+	out := make([]netip.Addr, len(cands))
+	for i, c := range cands {
+		out[i] = c.addr
+	}
+	return out
+}
+
+// resolveMAC is the single best neighbor-table address for a MAC.
+func resolveMAC(entries []gvisorlink.ARPEntry, mac string) (netip.Addr, bool) {
+	if all := rankMAC(entries, mac); len(all) > 0 {
+		return all[0], true
+	}
+	return netip.Addr{}, false
+}
+
+// candidateAddrs lists every address a MAC may be reached on, best first: neighbor entries (reachable, then
+// delay/probe, then stale; freshest first), then its DHCP reservation, then its leases newest first. The fallback
+// keeps a forward working while the neighbor table is cold. Duplicates are dropped.
+func candidateAddrs(entries []gvisorlink.ARPEntry, dhcp gvisorlink.DHCPView, mac string) []netip.Addr {
+	var out []netip.Addr
+	seen := map[netip.Addr]bool{}
+	add := func(ip string) {
+		if addr, err := netip.ParseAddr(ip); err == nil && addr.Is4() && !seen[addr] {
+			seen[addr] = true
+			out = append(out, addr)
+		}
+	}
+	for _, addr := range rankMAC(entries, mac) {
+		add(addr.String())
+	}
+	same := func(m string) bool { return strings.EqualFold(strings.ReplaceAll(m, "-", ":"), mac) }
+	for _, r := range dhcp.Reservations {
+		if same(r.MAC) {
+			add(r.IP)
+		}
+	}
+	leases := append([]gvisorlink.LeaseRow(nil), dhcp.Leases...)
+	sort.SliceStable(leases, func(i, j int) bool { return leases[i].Issued > leases[j].Issued })
+	for _, l := range leases {
+		if same(l.MAC) {
+			add(l.IP)
+		}
+	}
+	return out
 }
