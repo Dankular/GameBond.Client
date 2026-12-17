@@ -26,6 +26,8 @@ type flowExit struct {
 	hops     int
 	ready    bool // eligible for new flows
 	retain   bool // keep existing sessions pinned while this stack recovers
+	// lastResort exits get new flows only when no other exit is ready.
+	lastResort bool
 }
 
 type flowSession struct {
@@ -81,11 +83,12 @@ func (t *flowRouteTable) choose(exits []flowExit) netip.AddrPort {
 	if len(exits) == 0 {
 		return netip.AddrPort{}
 	}
+	skipLast := otherReady(exits)
 	best := exits[0]
 	bestLoad := flowExitLoad(t.perExit[best.addr], best)
-	found := best.ready
+	found := best.ready && !(skipLast && best.lastResort)
 	for _, e := range exits[1:] {
-		if !e.ready {
+		if !e.ready || (skipLast && e.lastResort) {
 			continue
 		}
 		load := flowExitLoad(t.perExit[e.addr], e)
@@ -107,11 +110,22 @@ func flowExitLoad(c flowExitCounters, e flowExit) float64 {
 	return estimatedMbps / flowExitWeight(e)
 }
 
+// otherReady reports whether a ready exit exists that is not a last resort.
+func otherReady(exits []flowExit) bool {
+	for _, e := range exits {
+		if e.ready && !e.lastResort {
+			return true
+		}
+	}
+	return false
+}
+
 func chooseOverflowFlow(key string, exits []flowExit) netip.AddrPort {
 	best := netip.AddrPort{}
 	bestScore := math.Inf(1)
+	skipLast := otherReady(exits)
 	for _, exit := range exits {
-		if !exit.ready {
+		if !exit.ready || (skipLast && exit.lastResort) {
 			continue
 		}
 		hash := uint64(14695981039346656037)

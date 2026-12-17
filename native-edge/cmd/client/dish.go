@@ -16,6 +16,62 @@ type dishConfig struct {
 	URL         string `json:"url"`
 	UplinkIndex int    `json:"uplink_index"`
 	IntervalMS  int    `json:"interval_ms"`
+	// GridSeconds, when set, treats a repeating window on the wall clock as degraded for this uplink: Starlink
+	// reconfigures on a fixed 15 s grid and the Ethernet link drops with it. GridOffsetMS is where in each period
+	// the drop lands (about 8970 in the recorded journal, measured on the logged link_down time); the hint runs from GridLeadMS before it until
+	// GridHoldMS after it. Off at 0.
+	GridSeconds  int `json:"grid_seconds"`
+	GridOffsetMS int `json:"grid_offset_ms"`
+	GridLeadMS   int `json:"grid_lead_ms"`
+	GridHoldMS   int `json:"grid_hold_ms"`
+}
+
+// gridWindow reports whether now falls inside the degraded window of a repeating grid, and how long until it
+// ends (the hint's ttl). Pure so it can be tested against recorded outage times.
+func gridWindow(now time.Time, periodMS, offsetMS, leadMS, holdMS int) (bool, time.Duration) {
+	if periodMS <= 0 || leadMS < 0 || holdMS < 0 || leadMS+holdMS >= periodMS {
+		return false, 0
+	}
+	phase := int(now.UnixMilli() % int64(periodMS))
+	start := (offsetMS - leadMS + periodMS) % periodMS
+	into := (phase - start + periodMS) % periodMS
+	span := leadMS + holdMS
+	if into <= span {
+		return true, time.Duration(span-into) * time.Millisecond
+	}
+	return false, 0
+}
+
+// startDishGrid hints the sender around each grid drop so bulk steers off the dish line and redundancy is up
+// before the drop rather than after the loss is noticed.
+func startDishGrid(ctx context.Context, cfg *dishConfig, c *client.Client) {
+	if cfg == nil || cfg.GridSeconds <= 0 {
+		return
+	}
+	period := cfg.GridSeconds * 1000
+	lead, hold := cfg.GridLeadMS, cfg.GridHoldMS
+	if lead == 0 && hold == 0 {
+		lead, hold = 700, 1800
+	}
+	go func() {
+		tick := time.NewTicker(100 * time.Millisecond)
+		defer tick.Stop()
+		in := false
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-tick.C:
+				on, left := gridWindow(now, period, cfg.GridOffsetMS, lead, hold)
+				if on {
+					c.SetPathHint(cfg.UplinkIndex, true, left+200*time.Millisecond, "starlink_grid")
+				} else if in {
+					c.SetPathHint(cfg.UplinkIndex, false, 0, "starlink_grid_end")
+				}
+				in = on
+			}
+		}
+	}()
 }
 
 type dishState struct {

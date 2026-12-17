@@ -55,3 +55,37 @@ func TestRecoveryCountersAndLinkCounts(t *testing.T) {
 		t.Fatalf("%d/%d", healthy, total)
 	}
 }
+
+// The history must never see the counter fall: a late packet that fills an old hole used to look like a reset
+// and added the whole total again (about 1,200 became 43,000 in an hour).
+func TestLostMeterIsMonotonicWhenLatePacketsFillHoles(t *testing.T) {
+	var m lostMeter
+	if got := m.step(100, 40); got != 60 {
+		t.Fatalf("seed: %d", got)
+	}
+	prev := uint64(60)
+	// Skipped grows by 5 while 8 late packets fill older holes (net -3): Lost would fall 60 -> 57.
+	got := m.step(105, 48)
+	if got < prev {
+		t.Fatalf("meter fell from %d to %d", prev, got)
+	}
+	if got != 60 {
+		t.Fatalf("net-negative interval must add nothing, got %d", got)
+	}
+	if got = m.step(110, 48); got != 65 {
+		t.Fatalf("5 new holes unfilled: want 65, got %d", got)
+	}
+	// Feeding it through the tracker must not produce a spike when the raw Lost would have fallen.
+	tr := errhist.New()
+	tr.Observe(map[string]uint64{"never_arrived": m.step(110, 48)})
+	tr.Observe(map[string]uint64{"never_arrived": m.step(111, 60)})
+	var sum uint64
+	for _, k := range tr.View()["kinds"].([]map[string]any) {
+		if k["key"] == "never_arrived" {
+			sum, _ = k["session"].(uint64)
+		}
+	}
+	if sum > 10 {
+		t.Fatalf("history saw %d new errors for a quiet interval", sum)
+	}
+}

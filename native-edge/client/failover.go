@@ -331,6 +331,7 @@ type candidate struct {
 	lastAuth     time.Time // the last authenticated frame from it
 	heard        heardAt   // per local uplink, when it was last heard
 	nextBulk     time.Time // candidate queue's next paced release
+	lastResort   bool      // carries traffic only when no other exit is ready
 }
 
 // standby is the warm set: one client receiver per standby server, kept handshaken over the live
@@ -473,6 +474,7 @@ func (c *Client) buildStack(server netip.AddrPort, now time.Time, plainOnly bool
 	s.SetParityRows(cfg.ParityRowsMin, cfg.ParityRowsMax)
 	s.EnableLossTracking(cfg.LossTracking)
 	s.SetLabMode(cfg.LabMode)
+	s.SetCompactFrames(cfg.CompactFrames)
 	if cfg.LabMode {
 		r.SetLabMode(true)
 	}
@@ -635,6 +637,10 @@ func (c *Client) failoverTick(now time.Time) error {
 		}
 	}
 	if f.silent < f.fast {
+		if back := c.leaveLastResort(now); back != nil {
+			reason := fmt.Sprintf("%s is ready again; leaving last-resort exit %s", back.addr.Addr(), f.servers[f.active].Addr())
+			return c.promote(back, now, reason, false)
+		}
 		// Also in flow-balance mode: "active" there still decides which exit's provisioning drives the L2 link.
 		if back := c.roleFailback(now); back != nil {
 			reason := fmt.Sprintf("%s is now the primary gateway and %s is passthrough", back.addr.Addr(), f.servers[f.active].Addr())
@@ -701,6 +707,11 @@ func isPrimaryGateway(p *bond.GatewayProvisioning) bool {
 // NAT) beats one that does not, because moving to a passthrough exit leaves the host without Internet.
 // Among equals the usual latency/capacity order applies.
 func preferred(a, b *candidate) bool {
+	// A last-resort exit loses to any other, whatever role it holds: the operator chose it to be used only when
+	// nothing else is ready.
+	if b != nil && a.lastResort != b.lastResort {
+		return !a.lastResort
+	}
 	if b != nil && isPrimaryGateway(a.st.recv.GatewayProvisioning()) != isPrimaryGateway(b.st.recv.GatewayProvisioning()) {
 		return isPrimaryGateway(a.st.recv.GatewayProvisioning())
 	}
@@ -721,6 +732,9 @@ func (c *Client) roleFailback(now time.Time) *candidate {
 		p := cand.st.recv.GatewayProvisioning()
 		if !cand.ready || !isPrimaryGateway(p) || p.TopologyID != active.TopologyID || now.Sub(cand.readyAt) < roleFailbackAfter {
 			continue
+		}
+		if cand.lastResort && !c.isLastResort(f.servers[f.active]) {
+			continue // never pull traffic back onto a last-resort exit just because it holds the gateway role
 		}
 		if faster(cand, best) {
 			best = cand
@@ -823,7 +837,7 @@ func (c *Client) newCandidate(addr netip.AddrPort, now time.Time) (*candidate, e
 		capacity = info.capacityMbps
 		hops = info.hopCount
 	}
-	return &candidate{addr: addr, st: bs, started: now, capacityMbps: capacity, hopCount: hops}, nil
+	return &candidate{addr: addr, st: bs, started: now, capacityMbps: capacity, hopCount: hops, lastResort: c.isLastResort(addr)}, nil
 }
 
 func (c *Client) eligibleFlowExits(now time.Time) []flowExit {
@@ -837,7 +851,7 @@ func (c *Client) eligibleFlowExits(now time.Time) []flowExit {
 		ready := c.recv != nil && c.recv.ReadyPaths(now) > 0 && info.health.state != "open"
 		retain := info.health.state != "open" && info.state != "unreachable"
 		if ready || retain {
-			exits = append(exits, flowExit{addr: active, capacity: info.capacityMbps, rtt: f.activeRTT, hops: info.hopCount, ready: ready, retain: retain})
+			exits = append(exits, flowExit{addr: active, capacity: info.capacityMbps, rtt: f.activeRTT, hops: info.hopCount, ready: ready, retain: retain, lastResort: c.isLastResort(active)})
 		}
 	}
 	if f.standby == nil {
@@ -852,7 +866,7 @@ func (c *Client) eligibleFlowExits(now time.Time) []flowExit {
 		ready := cand.ready && cand.st.recv.ReadyPaths(now) > 0 && info.health.state != "open" && info.state != "unreachable"
 		retain := info.health.state != "open" && info.state != "unreachable"
 		if ready || retain {
-			exits = append(exits, flowExit{addr: cand.addr, capacity: cand.capacityMbps, rtt: cand.rtt, hops: cand.hopCount, ready: ready, retain: retain})
+			exits = append(exits, flowExit{addr: cand.addr, capacity: cand.capacityMbps, rtt: cand.rtt, hops: cand.hopCount, ready: ready, retain: retain, lastResort: cand.lastResort})
 		}
 	}
 	c.flowExits = exits
@@ -1179,4 +1193,33 @@ func (c *Client) outageDirNow() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.outageDir
+}
+
+// isLastResort reports whether addr is configured to carry traffic only when no other exit is ready.
+func (c *Client) isLastResort(addr netip.AddrPort) bool {
+	for _, a := range c.cfg.LastResort {
+		if a == addr.Addr() {
+			return true
+		}
+	}
+	return false
+}
+
+// leaveLastResort returns the ready standby to move to while the active exit is a last resort: any exit that is
+// not one, once it has been ready for roleFailbackAfter, so a flapping line does not bounce traffic around.
+func (c *Client) leaveLastResort(now time.Time) *candidate {
+	f := &c.fo
+	if f.standby == nil || !c.isLastResort(f.servers[f.active]) || now.Sub(f.activeSince) < roleFailbackAfter {
+		return nil
+	}
+	var best *candidate
+	for _, cand := range f.standby.cands {
+		if !cand.ready || cand.lastResort || now.Sub(cand.readyAt) < roleFailbackAfter {
+			continue
+		}
+		if best == nil || preferred(cand, best) {
+			best = cand
+		}
+	}
+	return best
 }

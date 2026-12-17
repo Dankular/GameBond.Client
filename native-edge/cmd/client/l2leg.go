@@ -42,6 +42,10 @@ type l2BridgeConfig struct {
 	// DHCP makes the client's gVisor link answer DHCP for the bridged device (fixed reservations
 	// only) instead of the exit. Omit it to leave DHCP to the exit.
 	DHCP *l2DHCPConfig `json:"dhcp,omitempty"`
+	// RouteLAN makes the client the bridged devices' router: their traffic is forwarded and masqueraded by the
+	// client's own stack and leaves as one client address, so no exit holds LAN state. Needs the DHCP section's
+	// virtual LAN NIC (a delegated or local DHCP). Default off; see docs/client-routed-nat-and-exits.md.
+	RouteLAN bool `json:"route_lan,omitempty"`
 	// SegmentID names the segment in the declared segment-state document (default "home-lan").
 	SegmentID string `json:"segment_id,omitempty"`
 	// SegmentStatePush, when it has a url, PUTs the segment-state document to a control plane. Off by default.

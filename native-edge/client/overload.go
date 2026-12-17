@@ -63,9 +63,13 @@ func (c *Client) overloadTarget(now time.Time) (*candidate, string) {
 	}
 	var best *candidate
 	bestPressure := 0.0
+	activeLast := c.isLastResort(f.servers[f.active])
 	for _, cand := range f.standby.cands {
 		if !cand.ready || cand.st == nil || cand.st.recv == nil || now.Sub(cand.lastAuth) > max(aliveWithin, adaptiveTimeout(cand.rtt, f.after)) {
 			continue
+		}
+		if cand.lastResort && !activeLast {
+			continue // overload relief never moves traffic onto a last-resort exit
 		}
 		raw, at := cand.st.recv.PeerLoad()
 		l, ok := parseExitLoad(raw)

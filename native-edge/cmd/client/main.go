@@ -48,57 +48,61 @@ import (
 
 // fileConfig is the subset of configs/local-client.json this daemon reads.
 type fileConfig struct {
-	Session                string                       `json:"session"`
-	Bind                   [][]any                      `json:"bind"` // [[ip, port], ...] one per uplink; port is ignored (ephemeral)
-	Peer                   []any                        `json:"peer"`
-	PeerBackups            [][]any                      `json:"peer_backups"` // standby exit servers [[host, port], ...]
-	PeerCapacityMbps       float64                      `json:"peer_capacity_mbps"`
-	PeerBackupCapacityMbps []float64                    `json:"peer_backup_capacity_mbps"`
-	PeerHopCount           int                          `json:"peer_hop_count"`
-	PeerBackupHopCounts    []int                        `json:"peer_backup_hop_counts"`
-	ExitFlowBalance        bool                         `json:"exit_flow_balance"`
-	ExitFailoverMS         int                          `json:"exit_failover_ms"` // silence before standbys are probed; 0 = 2000
-	ExitAutoBest           *bool                        `json:"exit_auto_best"`   // move to a better exit; default on
-	ReverseDNS             reverseDNSConfig             `json:"reverse_dns"`      // keep a DNS name pointed at the active exit node
-	MTU                    int                          `json:"mtu"`
-	InitialMbps            float64                      `json:"bonding_initial_rate_mbps"`
-	MaxMbps                float64                      `json:"bonding_max_rate_mbps"`
-	FailoverReplay         bool                         `json:"failover_replay"`
-	FlowPinning            bool                         `json:"flow_pinning"`
-	StripeAbove            float64                      `json:"stripe_above_mbps"`
-	NATFullConeUDP         *bool                        `json:"nat_full_cone_udp"` // endpoint-independent UDP through the client NAT; default on, matching the exit
-	CoDel                  bool                         `json:"codel"`
-	Protection             string                       `json:"protection"` // ignored: every packet is always duplicated
-	ParityRowsMin          int                          `json:"parity_rows_min"`
-	ParityRowsMax          int                          `json:"parity_rows_max"`
-	LinkPolicies           map[string]linkpolicy.Policy `json:"link_policies"` // keyed by interface index, as in Python
-	GameUDPPorts           []uint16                     `json:"game_udp_ports"`
-	PriorityHosts          []string                     `json:"priority_hosts"` // devices (a console behind the L2 bridge) whose UDP is always game-priority and always duplicated
-	LossTracking           bool                         `json:"loss_tracking"`
-	LabMode                bool                         `json:"lab_mode"`
-	DelayControl           bool                         `json:"delay_control"`
-	Dish                   *dishConfig                  `json:"dish"`
-	PathMTU                bool                         `json:"path_mtu_discovery"`
-	InterfaceIndex         []int                        `json:"interface_indices"` // pin uplink i to this adapter index
-	InterfaceIDs           []string                     `json:"interface_ids"`     // stable adapter identities across reconnects
-	InterfaceNames         []string                     `json:"interface_names"`   // display name per line, by slot (status only)
-	GameplayGroups         []int                        `json:"gameplay_groups"`   // groups gameplay traffic rides (empty = by role)
-	BulkGroups             []int                        `json:"bulk_groups"`       // groups bulk traffic stripes over (empty = by role)
-	ParityGroups           []int                        `json:"parity_groups"`     // groups parity rides (empty = bulk, then roles)
-	AdaptiveQoS            json.RawMessage              `json:"adaptive_qos"`
-	ClientTunnelIP         string                       `json:"client_tunnel_ip"`
-	LANDevices             json.RawMessage              `json:"lan_devices"`
-	LocalExit              json.RawMessage              `json:"local_exit"`   // optional: listed bridged devices exit through one of this PC's own lines
-	L2Bridge               json.RawMessage              `json:"l2_bridge"`    // optional: bridge one adapter onto the exit network as Ethernet frames
-	VLANUplinks            json.RawMessage              `json:"vlan_uplinks"` // optional: one trunk cable carrying a WAN per VLAN (multi-WAN router)
-	Hotspot                json.RawMessage              `json:"hotspot"`
-	LocalNetworks          json.RawMessage              `json:"local_networks"`
-	StaticRoutes           json.RawMessage              `json:"static_routes"`
-	OuterTransport         json.RawMessage              `json:"outer_transport"` // stream-carrier fallback; null/absent = UDP only
-	SLOProbe               bool                         `json:"slo_probe"`       // in-tunnel echo probe: measured loss and SLOs
-	SLOProbeMS             int                          `json:"slo_probe_ms"`    // probe interval, default 1000
-	SLOTarget              string                       `json:"slo_target"`      // tunnel address of the server, default 10.77.0.1
-	MetricsAddr            string                       `json:"metrics_addr"`    // loopback host:port for Prometheus, empty = off
+	Session                string           `json:"session"`
+	Bind                   [][]any          `json:"bind"` // [[ip, port], ...] one per uplink; port is ignored (ephemeral)
+	Peer                   []any            `json:"peer"`
+	PeerBackups            [][]any          `json:"peer_backups"` // standby exit servers [[host, port], ...]
+	PeerCapacityMbps       float64          `json:"peer_capacity_mbps"`
+	PeerBackupCapacityMbps []float64        `json:"peer_backup_capacity_mbps"`
+	PeerHopCount           int              `json:"peer_hop_count"`
+	PeerBackupHopCounts    []int            `json:"peer_backup_hop_counts"`
+	ExitFlowBalance        bool             `json:"exit_flow_balance"`
+	ExitFailoverMS         int              `json:"exit_failover_ms"` // silence before standbys are probed; 0 = 2000
+	ExitAutoBest           *bool            `json:"exit_auto_best"`   // move to a better exit; default on
+	ReverseDNS             reverseDNSConfig `json:"reverse_dns"`      // keep a DNS name pointed at the active exit node
+	MTU                    int              `json:"mtu"`
+	InitialMbps            float64          `json:"bonding_initial_rate_mbps"`
+	MaxMbps                float64          `json:"bonding_max_rate_mbps"`
+	FailoverReplay         bool             `json:"failover_replay"`
+	FlowPinning            bool             `json:"flow_pinning"`
+	StripeAbove            float64          `json:"stripe_above_mbps"`
+	// ExitLastResort lists exit addresses used only when no other exit is ready (for example an overloaded 1 vCPU box).
+	ExitLastResort []string                     `json:"exit_last_resort"`
+	LANHostProxies []lanHostProxy               `json:"lan_host_proxies"`
+	NATFullConeUDP *bool                        `json:"nat_full_cone_udp"` // endpoint-independent UDP through the client NAT; default on, matching the exit
+	CoDel          bool                         `json:"codel"`
+	Protection     string                       `json:"protection"` // ignored: every packet is always duplicated
+	ParityRowsMin  int                          `json:"parity_rows_min"`
+	ParityRowsMax  int                          `json:"parity_rows_max"`
+	LinkPolicies   map[string]linkpolicy.Policy `json:"link_policies"` // keyed by interface index, as in Python
+	GameUDPPorts   []uint16                     `json:"game_udp_ports"`
+	PriorityHosts  []string                     `json:"priority_hosts"` // devices (a console behind the L2 bridge) whose UDP is always game-priority and always duplicated
+	LossTracking   bool                         `json:"loss_tracking"`
+	LabMode        bool                         `json:"lab_mode"`
+	CompactFrames  bool                         `json:"compact_frames"`
+	DelayControl   bool                         `json:"delay_control"`
+	Dish           *dishConfig                  `json:"dish"`
+	PathMTU        bool                         `json:"path_mtu_discovery"`
+	InterfaceIndex []int                        `json:"interface_indices"` // pin uplink i to this adapter index
+	InterfaceIDs   []string                     `json:"interface_ids"`     // stable adapter identities across reconnects
+	InterfaceNames []string                     `json:"interface_names"`   // display name per line, by slot (status only)
+	GameplayGroups []int                        `json:"gameplay_groups"`   // groups gameplay traffic rides (empty = by role)
+	BulkGroups     []int                        `json:"bulk_groups"`       // groups bulk traffic stripes over (empty = by role)
+	ParityGroups   []int                        `json:"parity_groups"`     // groups parity rides (empty = bulk, then roles)
+	AdaptiveQoS    json.RawMessage              `json:"adaptive_qos"`
+	ClientTunnelIP string                       `json:"client_tunnel_ip"`
+	LANDevices     json.RawMessage              `json:"lan_devices"`
+	LocalExit      json.RawMessage              `json:"local_exit"`   // optional: listed bridged devices exit through one of this PC's own lines
+	L2Bridge       json.RawMessage              `json:"l2_bridge"`    // optional: bridge one adapter onto the exit network as Ethernet frames
+	VLANUplinks    json.RawMessage              `json:"vlan_uplinks"` // optional: one trunk cable carrying a WAN per VLAN (multi-WAN router)
+	Hotspot        json.RawMessage              `json:"hotspot"`
+	LocalNetworks  json.RawMessage              `json:"local_networks"`
+	StaticRoutes   json.RawMessage              `json:"static_routes"`
+	OuterTransport json.RawMessage              `json:"outer_transport"` // stream-carrier fallback; null/absent = UDP only
+	SLOProbe       bool                         `json:"slo_probe"`       // in-tunnel echo probe: measured loss and SLOs
+	SLOProbeMS     int                          `json:"slo_probe_ms"`    // probe interval, default 1000
+	SLOTarget      string                       `json:"slo_target"`      // tunnel address of the server, default 10.77.0.1
+	MetricsAddr    string                       `json:"metrics_addr"`    // loopback host:port for Prometheus, empty = off
 }
 
 func load(path string) (fileConfig, []uplink.Spec, netip.AddrPort, error) {
@@ -597,7 +601,11 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 	if groupErr != nil {
 		return groupErr
 	}
-	clientCfg := client.Config{Groups: uplinkGroups, AutoBestExit: cfg.ExitAutoBest == nil || *cfg.ExitAutoBest, Backups: backups, ExitFlowBalance: cfg.ExitFlowBalance,
+	lastResort, lastErr := parseLastResort(cfg.ExitLastResort)
+	if lastErr != nil {
+		return lastErr
+	}
+	clientCfg := client.Config{LastResort: lastResort, Groups: uplinkGroups, AutoBestExit: cfg.ExitAutoBest == nil || *cfg.ExitAutoBest, Backups: backups, ExitFlowBalance: cfg.ExitFlowBalance,
 		ExitCapacityMbps: cfg.PeerCapacityMbps, BackupCapacitiesMbps: cfg.PeerBackupCapacityMbps,
 		ExitHopCount: cfg.PeerHopCount, BackupHopCounts: cfg.PeerBackupHopCounts, FailoverAfter: time.Duration(cfg.ExitFailoverMS) * time.Millisecond,
 		OnSwitch: func(from, to netip.AddrPort, reason string) {
@@ -615,7 +623,7 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 			}
 		}, Key: key, Session: session, Server: peer, Uplinks: specs, Available: available,
 		MTU: clientMTU, Discover: cfg.PathMTU, Failover: cfg.FailoverReplay, FlowPinning: cfg.FlowPinning, StripeAbove: cfg.StripeAbove, CoDel: cfg.CoDel, ParityRowsMin: cfg.ParityRowsMin, ParityRowsMax: cfg.ParityRowsMax,
-		InitialMbps: max(cfg.InitialMbps, 1), MaxMbps: max(cfg.MaxMbps, 100), Deliver: routed.Deliver, Outer: outer, QoS: &qosSettings, LossTracking: cfg.LossTracking, LabMode: cfg.LabMode, DelayControl: cfg.DelayControl}
+		InitialMbps: max(cfg.InitialMbps, 1), MaxMbps: max(cfg.MaxMbps, 100), Deliver: routed.Deliver, Outer: outer, QoS: &qosSettings, LossTracking: cfg.LossTracking, LabMode: cfg.LabMode, CompactFrames: cfg.CompactFrames, DelayControl: cfg.DelayControl}
 	c, err := client.New(clientCfg)
 	if err != nil {
 		return err
@@ -641,7 +649,9 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 	if err != nil {
 		return fmt.Errorf("gVisor gateway link needs a valid client_tunnel_ip: %w", err)
 	}
-	gvisorLink, err := gvisorlink.New(gvisorlink.Options{ClientIP: clientIP, FullConeUDP: cfg.NATFullConeUDP == nil || *cfg.NATFullConeUDP, Send: c.Submit, DeliverIP: bridge.Deliver, DHCP: l2dhcp, LANWrite: func(f []byte) {
+	gvisorLink, err := gvisorlink.New(gvisorlink.Options{ClientIP: clientIP, FullConeUDP: cfg.NATFullConeUDP == nil || *cfg.NATFullConeUDP, RouteLAN: l2cfg != nil && l2cfg.RouteLAN, ClassifyFrame: func(frame []byte, now time.Time) (bond.QueuedPacket, bool) {
+		return routedFramePolicy(classifier, frame, now)
+	}, Send: c.Submit, DeliverIP: bridge.Deliver, DHCP: l2dhcp, LANWrite: func(f []byte) {
 		if b := activeL2.Load(); b != nil {
 			b.ToAdapter(f)
 		}
@@ -652,6 +662,7 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 	routed.gvisor.Store(gvisorLink)
 	startStackView(ctx, gvisorLink, *stackViewPath)
 	startGateway(ctx, gvisorLink, *gatewayDirFlag)
+	startLANHostProxies(ctx, gvisorLink, cfg.LANHostProxies, func(format string, args ...any) { fmt.Fprintf(logOut, format+"\n", args...) })
 	startLANForwards(ctx, gvisorLink, filepath.Join(*rootFlag, ".runtime"), func(format string, args ...any) { fmt.Fprintf(logOut, format+"\n", args...) })
 	startLANUDPForwards(ctx, gvisorLink, filepath.Join(*rootFlag, ".runtime"), func(format string, args ...any) { fmt.Fprintf(logOut, format+"\n", args...) })
 	defer gvisorLink.Close()
@@ -664,6 +675,7 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 		}, logOut)
 	}
 	errHist := errhist.New()
+	var lostRaw lostMeter
 	if *statusPath != "" {
 		errHist.Load(errhist.SavePath(*statusPath))
 	}
@@ -770,6 +782,7 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 	}
 	go func() { errs <- c.Run(ctx) }()
 	startDishWatch(ctx, cfg.Dish, c)
+	startDishGrid(ctx, cfg.Dish, c)
 	linePublicIP := publicip.New(len(specs))
 	linePublicIP.Logf = func(f string, a ...any) { fmt.Fprintf(logOut, f+"\n", a...) }
 	linePublicIP.SetSpecs(specs, available)
@@ -855,7 +868,9 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 				fmt.Fprintln(logOut, "application history write failed:", err)
 			}
 			osErrors, osOK := osUDPReceiveErrors()
-			errHist.Observe(errorCounters(s, osErrors, osOK))
+			ec := errorCounters(s, osErrors, osOK)
+			ec["never_arrived"] = lostRaw.step(s.Reorder.Skipped, s.Reorder.Late)
+			errHist.Observe(ec)
 			errHist.Links(linkHealth(s))
 			errHist.Health(linkCounts(s))
 			if netProbe != nil {

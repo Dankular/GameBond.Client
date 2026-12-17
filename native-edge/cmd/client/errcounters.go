@@ -57,3 +57,31 @@ func linkHealth(s client.Snapshot) map[int]bool {
 	}
 	return h
 }
+
+// lostMeter turns the reorder buffer's Skipped and Late counters into a counter that only goes up.
+// Reorder.Lost is Skipped minus Late, so it falls whenever a late packet fills a hole that was already given up.
+// The history reads any fall as a counter reset and adds the whole current value as new errors, which turned a
+// session total of about 1,200 into 43,000 "never arrived" in one hour. Counting each interval's holes that were
+// not filled in the same interval keeps the value monotonic: a hole filled in a later interval still counts once.
+type lostMeter struct {
+	prevSkipped, prevLate, total uint64
+	seeded                       bool
+}
+
+func (m *lostMeter) step(skipped, late uint64) uint64 {
+	if !m.seeded || skipped < m.prevSkipped || late < m.prevLate {
+		// First sample, or the engine restarted its counters: start from the current net loss.
+		m.seeded = true
+		m.prevSkipped, m.prevLate = skipped, late
+		if skipped > late {
+			m.total += skipped - late
+		}
+		return m.total
+	}
+	ds, dl := skipped-m.prevSkipped, late-m.prevLate
+	m.prevSkipped, m.prevLate = skipped, late
+	if ds > dl {
+		m.total += ds - dl
+	}
+	return m.total
+}

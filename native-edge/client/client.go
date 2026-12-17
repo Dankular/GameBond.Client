@@ -68,8 +68,14 @@ type Config struct {
 	LossTracking bool
 	// LabMode disables adaptive loss protection and jitter-based reordering.
 	LabMode bool
+	// CompactFrames sends payload frames in the 30-byte wire form (config compact_frames). Peers always accept both.
+	CompactFrames bool
 	// DelayControl cuts a path's bulk rate when a standing queue builds (config delay_control).
 	DelayControl bool
+	// LastResort lists exits that carry traffic only when no other exit is ready. They lose every preference
+	// contest (failover target, flow assignment, the gateway-role pull-back), and the client leaves one as soon as
+	// another exit has been ready for a few seconds.
+	LastResort []netip.Addr
 	// Backups are standby exit servers tried, in order, when Server stops answering (see failover.go).
 	// They cannot be combined with Outer.
 	Backups []netip.AddrPort
