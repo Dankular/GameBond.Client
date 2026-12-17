@@ -573,6 +573,12 @@ func silenceIsOurs(now, linkChangedAt time.Time, silent, after time.Duration) bo
 	return !linkChangedAt.IsZero() && now.Sub(linkChangedAt) < linkChangeGrace && silent < 2*after
 }
 
+// moveOnlyOnFailure is the standing rule: while the active exit is connected and answering, the client never
+// moves to another exit. Load, preference, a better score or a last-resort exit having company again are not
+// reasons to switch (a switch under load froze the client twice). Only a failed exit (silence confirmed by the
+// fast path or the health breaker) or a passthrough role (no NAT/DHCP: the LAN has no Internet) moves it.
+var moveOnlyOnFailure = true
+
 // failoverTick runs once per loop pass.
 func (c *Client) failoverTick(now time.Time) error {
 	f := &c.fo
@@ -638,7 +644,7 @@ func (c *Client) failoverTick(now time.Time) error {
 		}
 	}
 	if f.silent < f.fast {
-		if back := c.leaveLastResort(now); back != nil {
+		if back := c.leaveLastResort(now); back != nil && !moveOnlyOnFailure {
 			reason := fmt.Sprintf("%s is ready again; leaving last-resort exit %s", back.addr.Addr(), f.servers[f.active].Addr())
 			return c.promote(back, now, reason, false)
 		}
@@ -676,12 +682,12 @@ func (c *Client) failoverTick(now time.Time) error {
 			return c.promote(slow, now, failReason(slow)+" ("+describeHearing(f.activeHeard, slow.heard, live, now)+")", true)
 		}
 	}
-	if f.silent < f.fast {
+	if f.silent < f.fast && !moveOnlyOnFailure {
 		if target, reason := c.overloadTarget(now); target != nil {
 			return c.promote(target, now, reason, false)
 		}
 	}
-	if c.cfg.AutoBestExit && !c.cfg.ExitFlowBalance && f.silent < f.fast && !f.evalAt.IsZero() && !now.Before(f.evalAt) {
+	if c.cfg.AutoBestExit && !moveOnlyOnFailure && !c.cfg.ExitFlowBalance && f.silent < f.fast && !f.evalAt.IsZero() && !now.Before(f.evalAt) {
 		best, done := c.betterExit(now)
 		if done {
 			f.evalAt = time.Time{}
