@@ -66,6 +66,7 @@ type fileConfig struct {
 	FailoverReplay         bool             `json:"failover_replay"`
 	FlowPinning            bool             `json:"flow_pinning"`
 	StripeAbove            float64          `json:"stripe_above_mbps"`
+	FastLaneAbove          float64          `json:"fast_lane_above_mbps"`
 	// ExitLastResort lists exit addresses used only when no other exit is ready (for example an overloaded 1 vCPU box).
 	ExitLastResort []string                     `json:"exit_last_resort"`
 	LANHostProxies []lanHostProxy               `json:"lan_host_proxies"`
@@ -622,7 +623,7 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 				}
 			}
 		}, Key: key, Session: session, Server: peer, Uplinks: specs, Available: available,
-		MTU: clientMTU, Discover: cfg.PathMTU, Failover: cfg.FailoverReplay, FlowPinning: cfg.FlowPinning, StripeAbove: cfg.StripeAbove, CoDel: cfg.CoDel, ParityRowsMin: cfg.ParityRowsMin, ParityRowsMax: cfg.ParityRowsMax,
+		MTU: clientMTU, Discover: cfg.PathMTU, Failover: cfg.FailoverReplay, FlowPinning: cfg.FlowPinning, StripeAbove: cfg.StripeAbove, FastLaneAbove: cfg.FastLaneAbove, CoDel: cfg.CoDel, ParityRowsMin: cfg.ParityRowsMin, ParityRowsMax: cfg.ParityRowsMax,
 		InitialMbps: max(cfg.InitialMbps, 1), MaxMbps: max(cfg.MaxMbps, 100), Deliver: routed.Deliver, Outer: outer, QoS: &qosSettings, LossTracking: cfg.LossTracking, LabMode: cfg.LabMode, CompactFrames: cfg.CompactFrames, DelayControl: cfg.DelayControl}
 	c, err := client.New(clientCfg)
 	if err != nil {

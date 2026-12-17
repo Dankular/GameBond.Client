@@ -34,6 +34,6 @@ require (
 )
 
 require (
-	github.com/Dankular/GameBond.Core v0.1.43-0.20261214013704-eab542dd46f9
+	github.com/Dankular/GameBond.Core v0.1.43-0.20261217052750-27efb96e1d29
 	modernc.org/sqlite v1.62.0
 )
