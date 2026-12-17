@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gamebond.local/nativeedge/lan"
@@ -85,6 +86,12 @@ type Link struct {
 	viewOnce    sync.Once
 	view        *StackView
 	eth         ethStats // EtherTypes the stack cannot handle, per NIC (own locks)
+
+	routeLAN      bool                                                        // Options.RouteLAN: the client is the bridged devices' router
+	classifyFrame func(frame []byte, now time.Time) (bond.QueuedPacket, bool) // policy for a routed device frame
+	routeNeigh    map[[4]byte][6]byte                                         // routed device IP to MAC already pinned in the stack
+	routed        routedStats
+	fwApplied     atomic.Bool // a gateway-config NAT table is installed (it owns the masquerade rules)
 }
 
 type flowMetadata struct {
@@ -104,6 +111,12 @@ type Options struct {
 	// FullConeUDP makes the client's own NAT endpoint-independent for UDP, matching the exit: a peer
 	// that learned the mapped port elsewhere can reach the application, not just the remote it contacted.
 	FullConeUDP bool
+	// RouteLAN makes the client the router for bridged devices (see routelan.go). Default off: devices
+	// keep reaching the exit's gateway as raw Ethernet. Needs DHCP/LANWrite (the virtual LAN NIC).
+	RouteLAN bool
+	// ClassifyFrame gives a routed device frame its priority, replication and queue policy (the same
+	// classifier the bridge uses). Without it routed packets leave as unclassified control traffic.
+	ClassifyFrame func(frame []byte, now time.Time) (bond.QueuedPacket, bool)
 }
 
 // New creates a client-side gVisor router. It remains inactive until an
@@ -160,7 +173,8 @@ func New(options Options) (*Link, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	l := &Link{dhcpCfg: options.DHCP, stack: s, app: app, bond: bondEP, cancel: cancel, send: options.Send, deliverIP: options.DeliverIP,
-		clientIP: options.ClientIP, cone: cone, flows: make(map[string]flowMetadata), counters: counters}
+		clientIP: options.ClientIP, cone: cone, flows: make(map[string]flowMetadata), counters: counters,
+		routeLAN: options.RouteLAN && options.DHCP != nil, classifyFrame: options.ClassifyFrame}
 	l.dns.table.Store(&dnsTable{})
 	if options.DHCP != nil {
 		options.DHCP.onLease, options.DHCP.onRelease = l.dns.noteLease, l.dns.dropLease
@@ -184,23 +198,38 @@ func New(options Options) (*Link, error) {
 // the source becomes the client's bond address (the address of the NIC the packet leaves through).
 // gVisor's connection tracking reverses the translation for the replies, so the exit only ever sees
 // the segment address and needs no knowledge of the application side.
-func defaultNATTable(client netip.Addr, cone *coneTable, s *stack.Stack) stack.Table {
+func defaultNATTable(client netip.Addr, cone *coneTable, s *stack.Stack, lanSources ...lanNAT) stack.Table {
 	accept := func() stack.Rule {
 		return stack.Rule{Filter: stack.EmptyFilter4(), Target: &stack.AcceptTarget{NetworkProtocol: ipv4.ProtocolNumber}}
 	}
 	// One rule per protocol the stack parses. The target reads the transport header, which gVisor only
 	// fills in for registered protocols, so anything else must never reach it.
 	var masquerade []stack.Rule
-	for _, proto := range []tcpip.TransportProtocolNumber{header.TCPProtocolNumber, header.UDPProtocolNumber, header.ICMPv4ProtocolNumber} {
-		var target stack.Target = &stack.MasqueradeTarget{NetworkProtocol: ipv4.ProtocolNumber}
-		if cone != nil && proto == header.UDPProtocolNumber {
-			target = &coneLearn{inner: target, cone: cone}
+	masqueradeFor := func(src tcpip.Address, mask tcpip.Address) {
+		for _, proto := range []tcpip.TransportProtocolNumber{header.TCPProtocolNumber, header.UDPProtocolNumber, header.ICMPv4ProtocolNumber} {
+			var target stack.Target = &stack.MasqueradeTarget{NetworkProtocol: ipv4.ProtocolNumber}
+			if cone != nil && proto == header.UDPProtocolNumber {
+				target = &coneLearn{inner: target, cone: cone}
+			}
+			r := stack.Rule{Filter: stack.EmptyFilter4(), Target: target}
+			r.Filter.Src, r.Filter.SrcMask = src, mask
+			r.Filter.Protocol, r.Filter.CheckProtocol = proto, true
+			masquerade = append(masquerade, r)
 		}
-		r := stack.Rule{Filter: stack.EmptyFilter4(), Target: target}
-		r.Filter.Src = tcpip.AddrFrom4(client.As4())
-		r.Filter.SrcMask = tcpip.AddrFrom4([4]byte{255, 255, 255, 255})
-		r.Filter.Protocol, r.Filter.CheckProtocol = proto, true
-		masquerade = append(masquerade, r)
+	}
+	masqueradeFor(tcpip.AddrFrom4(client.As4()), tcpip.AddrFrom4([4]byte{255, 255, 255, 255}))
+	for _, lan := range lanSources {
+		if !lan.prefix.IsValid() || !lan.prefix.Addr().Is4() {
+			continue
+		}
+		// The client's own segment address is accepted before the range rules: its DHCP and DNS replies
+		// leave through the LAN NIC and must keep their source.
+		if lan.self.IsValid() {
+			r := accept()
+			r.Filter.Src, r.Filter.SrcMask = tcpip.AddrFrom4(lan.self.As4()), tcpip.AddrFrom4([4]byte{255, 255, 255, 255})
+			masquerade = append(masquerade, r)
+		}
+		masqueradeFor(tcpip.AddrFrom4(lan.prefix.Masked().Addr().As4()), tcpip.AddrFrom4([4]byte(netipPrefixMask(lan.prefix))))
 	}
 	table := stack.EmptyNATTable()
 	// PREROUTING: the full-cone redirect (UDP only) ahead of the chain's accept.
@@ -314,7 +343,14 @@ func (l *Link) configureLocked(p *bond.GatewayProvisioning, force, strict bool) 
 		}
 	}
 	l.fixedRoutes, l.hostRoutes = fixed, hosts
-	l.stack.SetRouteTable(composeRoutes(fixed, hosts, exit))
+	routes := composeRoutes(fixed, hosts, exit)
+	if l.routeLAN && dhcpServer != nil {
+		routes = withRoutedLAN(routes, client.Masked(), exit)
+		if !l.fwApplied.Load() { // a gateway-config table masquerades the lan zone itself
+			l.stack.IPTables().ForceReplaceTable(stack.NATID, defaultNATTable(l.clientIP, l.cone, l.stack, lanNAT{prefix: client.Masked(), self: client.Addr()}), false)
+		}
+	}
+	l.stack.SetRouteTable(routes)
 	l.bond.SetMTU(uint32(p.Link.MTU))
 	l.clientAddr, l.exitAddr, l.mtu, l.active = client, exit, p.Link.MTU, true
 	l.dhcp, l.delegation, l.dnsUpstream = dhcpServer, delegation, upstream
@@ -323,6 +359,9 @@ func (l *Link) configureLocked(p *bond.GatewayProvisioning, force, strict bool) 
 	l.routes = append(l.routes[:0], p.Routes...)
 	l.rebuildDNSLocked()
 	l.syncSegStateLocked()
+	if l.routeLAN && dhcpServer != nil {
+		go l.announceOnce() // take the gateway address over now, not at the next tick
+	}
 	return nil
 }
 
@@ -337,6 +376,22 @@ func composeRoutes(fixed []tcpip.Route, hosts []netip.Prefix, exit netip.Addr) [
 		}
 	}
 	return append(table, tcpip.Route{Destination: header.IPv4EmptySubnet, Gateway: tcpip.AddrFrom4(exit.As4()), NIC: bondNIC})
+}
+
+// withRoutedLAN adds the two routes the routed LAN needs ahead of the default route: the exit's own
+// address stays on the bond NIC, and every other address of the segment is a device behind the LAN NIC
+// (replies to a device outside the leased ranges must not be sent back to the exit). gVisor matches
+// routes in table order, so the host route comes first.
+func withRoutedLAN(table []tcpip.Route, prefix netip.Prefix, exit netip.Addr) []tcpip.Route {
+	host, err1 := tcpip.NewSubnet(tcpip.AddrFrom4(exit.As4()), tcpip.MaskFromBytes([]byte{255, 255, 255, 255}))
+	lan, err2 := tcpip.NewSubnet(tcpip.AddrFrom4(prefix.Addr().As4()), tcpip.MaskFromBytes(netipPrefixMask(prefix)))
+	if err1 != nil || err2 != nil || len(table) == 0 {
+		return table
+	}
+	last := len(table) - 1 // the default route
+	out := append(make([]tcpip.Route, 0, len(table)+2), table[:last]...)
+	out = append(out, tcpip.Route{Destination: host, NIC: bondNIC}, tcpip.Route{Destination: lan, NIC: lanNIC})
+	return append(out, table[last])
 }
 
 func netipPrefixMask(prefix netip.Prefix) []byte {
@@ -373,6 +428,9 @@ func (l *Link) Status() map[string]any {
 		status["exit_address"] = l.exitAddr.String()
 		status["mtu"] = l.mtu
 		status["routes"] = append([]string(nil), l.routes...)
+		if l.routeLAN {
+			status["routed_lan"] = l.routedStatus()
+		}
 	}
 	return status
 }

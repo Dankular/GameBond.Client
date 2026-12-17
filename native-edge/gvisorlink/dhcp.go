@@ -334,6 +334,10 @@ func (l *Link) startDHCP(ctx context.Context, write func([]byte)) error {
 		l.serveDHCP(ctx, ep, ready)
 	}()
 	go l.pumpLAN(ctx)
+	if l.routeLAN {
+		l.done.Add(1)
+		go l.announceGateway(ctx)
+	}
 	return l.startDNS(ctx)
 }
 
@@ -444,6 +448,9 @@ func (l *Link) HandleLANFrame(frame []byte) ([]byte, bool) {
 	if client.IsValid() && (dnsFrame(frame, client) || arpForClient(frame, client) || tcpForClient(frame, client) || udpForClient(frame, client)) {
 		l.injectLAN(frame)
 		return nil, true
+	}
+	if reply, routed := l.routeLANFrame(frame); routed {
+		return reply, true
 	}
 	if len(frame) < 14+20+8+240 || binary.BigEndian.Uint16(frame[12:14]) != 0x0800 {
 		return nil, false

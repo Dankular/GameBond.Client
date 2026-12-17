@@ -944,6 +944,7 @@ func (a *firewallApplier) Apply(ctx context.Context, c *gatewaycfg.Config) error
 	a.l.stack.IPTables().ForceReplaceTable(stack.FilterID, filter, false)
 	a.l.stack.IPTables().ForceReplaceTable(stack.NATID, nat, false)
 	a.cur = fwSnapshot{filter: filter, nat: nat, counters: b.cur, sig: sig, applied: true}
+	a.l.fwApplied.Store(true)
 	a.counters.Store(&b.cur)
 	a.rules, a.pfs, a.nat = len(c.Firewall.Rules), len(c.Firewall.PortForwards), len(c.Firewall.NAT)
 	a.enabled = len(c.Firewall.Rules) - b.disabled
@@ -961,7 +962,8 @@ func (a *firewallApplier) restoreLocked() error {
 	prev := a.cur
 	a.prev = &prev
 	a.l.stack.IPTables().ForceReplaceTable(stack.FilterID, defaultFilterTable(), false)
-	a.l.stack.IPTables().ForceReplaceTable(stack.NATID, defaultNATTable(a.l.clientIP, a.l.cone, a.l.stack), false)
+	a.l.fwApplied.Store(false)
+	a.l.stack.IPTables().ForceReplaceTable(stack.NATID, defaultNATTable(a.l.clientIP, a.l.cone, a.l.stack, a.l.routedLANNAT()), false)
 	empty := map[string]*hitCounter{}
 	a.cur = fwSnapshot{counters: empty}
 	a.counters.Store(&empty)
@@ -981,6 +983,7 @@ func (a *firewallApplier) Rollback() error {
 	a.prev = &fwSnapshot{filter: a.cur.filter, nat: a.cur.nat, counters: a.cur.counters, sig: a.cur.sig, applied: a.cur.applied}
 	a.l.stack.IPTables().ForceReplaceTable(stack.FilterID, p.filter, false)
 	a.l.stack.IPTables().ForceReplaceTable(stack.NATID, p.nat, false)
+	a.l.fwApplied.Store(p.applied)
 	a.cur = p
 	if p.counters == nil {
 		p.counters = map[string]*hitCounter{}

@@ -38,6 +38,38 @@ func (l *Link) DialLAN(ctx context.Context, to netip.AddrPort) (net.Conn, error)
 	return &lanConn{Conn: conn}, nil
 }
 
+// ListenLAN accepts TCP connections that bridged LAN devices open to the client's own segment address on port.
+// It is how a device on the LAN reaches something only the PC can reach (the Starlink dish, a router page): the
+// caller dials the real target from the host and relays. The listener holds the same gate as a dial, so
+// TCP aimed at the virtual LAN NIC is injected into the stack while it is open.
+func (l *Link) ListenLAN(port uint16) (net.Listener, error) {
+	l.mu.Lock()
+	ready := l.active && l.lan != nil && l.lanAddr.Len() != 0
+	addr := l.lanAddr
+	l.mu.Unlock()
+	if !ready {
+		return nil, errors.New("gvisorlink: the virtual LAN is not up")
+	}
+	ln, err := gonet.ListenTCP(l.stack, tcpip.FullAddress{NIC: lanNIC, Addr: addr, Port: port}, ipv4.ProtocolNumber)
+	if err != nil {
+		return nil, err
+	}
+	lanDials.Add(1)
+	return &lanListener{Listener: ln}, nil
+}
+
+type lanListener struct {
+	net.Listener
+	closed atomic.Bool
+}
+
+func (c *lanListener) Close() error {
+	if c.closed.CompareAndSwap(false, true) {
+		lanDials.Add(-1)
+	}
+	return c.Listener.Close()
+}
+
 type lanConn struct {
 	net.Conn
 	closed atomic.Bool
