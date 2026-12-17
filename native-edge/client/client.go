@@ -145,6 +145,9 @@ type Client struct {
 	rebind           chan rebindRequest
 	runCtx           context.Context
 	done             chan struct{}
+	// beat is the wall time (UnixNano) of the engine loop's last pass. The loop wakes every millisecond, so a beat
+	// that stops moving means the loop is blocked: see LoopBeat and the hang watchdog in cmd/client.
+	beat atomic.Int64
 	rebinds          uint64
 	serverPtr        atomic.Pointer[netip.AddrPort]
 	fo               failoverState
@@ -372,6 +375,15 @@ func (c *Client) write(d bond.Datagram) error {
 	return err
 }
 
+// LoopBeat is when the engine loop last completed a wake-up pass; zero before Run starts. Safe from any goroutine.
+func (c *Client) LoopBeat() time.Time {
+	n := c.beat.Load()
+	if n == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, n)
+}
+
 // Run drives the protocol until ctx ends, then closes the sockets.
 func (c *Client) Run(ctx context.Context) error {
 	defer c.closeConns()
@@ -494,6 +506,7 @@ func (c *Client) Run(ctx context.Context) error {
 		case <-idle:
 		}
 		now := hrclock.Now()
+		c.beat.Store(time.Now().UnixNano())
 		busyFrom := now
 		if err := c.carrierTick(now); err != nil {
 			return err
