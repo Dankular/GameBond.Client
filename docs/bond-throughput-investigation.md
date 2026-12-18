@@ -62,6 +62,25 @@ Cold start at the default `initial_rate` 1 Mbit/s ramps over ~10 s before reachi
 5. **Low initial rate (measured).** `bonding_initial_rate_mbps: 1` queues TCP's first burst, RTT reads 109 ms against
    a 47 ms base, and CUBIC leaves slow start at cwnd 27.
 
+## Startup rate sweep (StrictDuplication on, 15 s upload; `GB_INITIAL` = initial rate, Mbit/s) (measured)
+
+| Lines | initial 1 (default) | 20 | 40 | 60-100 |
+|---|---|---|---|---|
+| 80+80 Mbit/s, 20 ms / 45 ms | 36 Mbit/s mean, ~10 s to 69 | 51, ~8 s | 67, ~2 s | 68, ~2 s |
+| 80+80 Mbit/s, 15 ms both | 42, ~9 s | 59 | 68 | 68 |
+| 80 Mbit/s single line | see rig | 63 | 67 | 68 |
+| 20+20 Mbit/s | 12.6, retx 14 | 17.6, retx 81 | - | 17.5, retx 131-146 |
+| 80 + 15 Mbit/s mobile | 36 | 62 | - | 68, retx 0 |
+
+All 80 Mbit/s runs: 0 retransmits, 0 late. On 20 Mbit/s lines a high initial rate overshoots once (~150 queue drops
+per line, ~100 retransmits), TCP recovers within a second and steady state is the same (17.9 Mbit/s). Caveat: the rig
+gives every line a policy of 80 Mbit/s, so the 20 Mbit/s runs do not test seeding the rate from a correct policy.
+**Unverified:** whether the initial rate could be seeded from `PathPolicy` upload/download Mbit/s.
+
+Cost to note: `StrictDuplication` sends every packet down both lines, so a 15 Mbit/s line next to an 80 Mbit/s one is
+offered ~60-70 Mbit/s and drops ~80% of it at its queue (TCP is unaffected because the fast copy wins). On a real
+mobile line that is wasted data volume and queueing delay for other traffic on that line. Not measured beyond drops.
+
 ## Still open
 
 - **Fast copy lost (1% random loss on both lines): still ~2.5 Mbit/s even with `StrictDuplication`** (**measured**).
