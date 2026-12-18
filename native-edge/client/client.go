@@ -46,6 +46,8 @@ type Config struct {
 	// FastLaneAbove is the sustained Mbit/s above which a bulk flow rides the best line alone with parity as the
 	// other line's reserve, instead of being duplicated on both (0 = off). First-packet-wins is unchanged.
 	FastLaneAbove float64
+	// StrictDuplication holds a duplicated bulk packet until its second copy fits on another line (see bond.Sender.SetStrictDuplication). Off by default.
+	StrictDuplication bool
 	CoDel       bool // per-flow CoDel with ECN marking on the bulk queue
 	// ECN enables RFC 6040 outer-header ECN on raw UDP uplinks. Support is
 	// advertised in the existing version exchange; legacy exits receive no ECT.

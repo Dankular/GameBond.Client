@@ -379,6 +379,8 @@ func emuRun(t *testing.T, tc emuCase, download bool) {
 	initial := envFloat("GB_INITIAL", 1) // bonding_initial_rate_mbps; the example config uses 1
 	opts.MTU, opts.InitialRate, opts.MaximumRate = 1280, initial, 100
 	opts.FastLaneAbove, opts.StripeAbove = lane, stripe
+	strict := os.Getenv("GB_STRICT") != ""
+	opts.StrictDuplication = strict
 	engine, err := bond.NewSession(key, session, opts)
 	if err != nil {
 		t.Fatal(err)
@@ -483,7 +485,7 @@ func emuRun(t *testing.T, tc emuCase, download bool) {
 	}
 	c, err := client.New(client.Config{Key: key, Session: session, Server: en.front.LocalAddr().(*net.UDPAddr).AddrPort(),
 		Uplinks:  specs,
-		Policies: pols, MTU: 1280 + bond.Overhead + 24, InitialMbps: initial, MaxMbps: 100, StripeAbove: stripe, FastLaneAbove: lane,
+		Policies: pols, MTU: 1280 + bond.Overhead + 24, InitialMbps: initial, MaxMbps: 100, StripeAbove: stripe, FastLaneAbove: lane, StrictDuplication: strict,
 		Deliver: func(p []byte) { nDeliver.Add(1); appDev.Write([][]byte{append([]byte(nil), p...)}, 0) }})
 	if err != nil {
 		t.Fatal(err)

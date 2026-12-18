@@ -1,0 +1,83 @@
+# Bonded throughput investigation (2026-12-18)
+
+Why two 80 Mbit/s lines gave far less than one, found with an end-to-end emulation. Written so nobody repeats the
+work. Each statement is marked **measured** (a run in the rig, numbers given), **source** (read in the code), or
+**unverified**.
+
+Constraint that stays: first-packet-wins with full duplication. Striping is rejected (it defeats first-packet-wins).
+
+## The rig
+
+`netstack/emu_bond_test.go`, skipped unless `GB_EMU=1`. gVisor TCP (the wireguard-go netstack the client uses) ->
+real `client.Client` -> two shaped UDP lines (rate, drop-tail queue, FIFO delay + jitter, loss, both directions) ->
+real `bond.Session` driven like `GameBond.Server/edge/runtime_linux.go` -> second gVisor stack. Nothing on the bond
+side is mocked. It needs a Core that has `SessionOptions.StrictDuplication` (local checkout), so run it with a
+`go.work` that uses `netstack`, `native-edge` and `Core`:
+
+    go work init ./netstack ./native-edge ../GameBond.Core
+    GB_EMU=1 GB_CASE=fast20j5_slow45j15 GB_SECS=20 GB_INITIAL=60 go test -v -run 'TestEmuBond/fast20j5_slow45j15$/upload' ./netstack
+
+Knobs: `GB_FASTLANE` (Mbit/s threshold, 0 off), `GB_STRICT=1`, `GB_STRIPE`, `GB_INITIAL` (initial rate Mbit/s,
+default 1), `GB_SECS`, `GB_CC` (cubic default; gVisor's own default is reno), `GB_TRACE=1` (per-second TCP state and
+per-hop packet rates), `GB_SKEW=1` (when each packet's two copies left the client), `GB_JITTER_SCALE/UP/DOWN`,
+`GB_SRV_SPIN=1` (server loop polls instead of 1 ms waits), `TestEmuTCPOnly` (control: no bond).
+`clockpoc/` measures wake-up precision of the wait strategies on its own.
+
+Pitfalls found while building it (both made early numbers wrong): a heap with equal due times reorders a "FIFO"
+line, and the client MTU must be inner MTU + `bond.Overhead` + 24. The client's `Server` address is the proxy; lines
+are told apart by uplink source IP (127.0.0.N).
+
+## Results (80 Mbit/s lines; fast 20 ms +-5 ms, slow 45 ms +-15 ms; CUBIC; 20 s upload)
+
+| Setup | Steady throughput | Notes |
+|---|---|---|
+| one line alone | ~70 Mbit/s | **measured**, both 20 ms and 45 ms lines |
+| two lines, default (duplicated, lane off) | ~20-36 Mbit/s, varies by run | **measured**; spurious TCP recoveries |
+| two lines, `StrictDuplication` | **~68 Mbit/s** | **measured**; 0 retransmits, 0 late, every packet on both lines |
+| two lines, fast lane (20 Mbit/s threshold) | ~69 Mbit/s | **measured**; data once on best line, parity on the other |
+| two lines, striping 20 | ~16 Mbit/s | **measured**; 974 late packets. Rejected anyway. |
+| TCP only, 1% of packets 25 ms late, none lost | 3.7 Mbit/s (75 with none late) | **measured** control |
+
+Cold start at the default `initial_rate` 1 Mbit/s ramps over ~10 s before reaching ~69 (**measured**); with 60 it is
+46 Mbit/s in the first second.
+
+## Causes
+
+1. **Packets leave on one line only (measured, source).** In the default mode ~1.5% of bulk packets are sent on one
+   line, about half on the slow one. The two copies of every other packet leave within ~4 ms of each other, so this is
+   not duplicates racing. In `sender.go` the bulk scheduler only considers lines that are ready now; when the fast
+   line is paced (TCP bursts) the packet goes out on the slow line and `duplicate()` skips the second copy
+   (`BulkDupSkipped`). A lone packet on the slow line arrives ~25 ms behind its neighbours, TCP treats that as loss,
+   backs off, and the lines sit idle (peak queue < 6 ms, 0 drops).
+2. **Existing remedy, never enabled (source, measured).** `Sender.SetStrictDuplication` / `copyGate` holds a packet
+   until its duplicate fits on another line. Nothing called it. It is now `SessionOptions.StrictDuplication` and
+   `client.Config.StrictDuplication` (default off, no behaviour change). On: 68 Mbit/s, zero singles.
+3. **Fast lane is off by default and no repo config sets `fast_lane_above_mbps`** (source: grep of JSON/YAML/MD in all
+   three repos; `stripe_above_mbps` is 0). Live nodes were not inspected (**unverified**).
+4. **Server downloads are limited by a 1 ms wait floor (source, measured).** `edge/runtime_linux.go` waits
+   `ceil((next-now)/1ms)` clamped to 0..2 in `EpollWait`. In the rig, download held ~19-20 Mbit/s; polling instead
+   started at 47-64 Mbit/s with no queue expiry (single runs; the rig uses Go timers, not `epoll_wait`). The client
+   already has a spin window for this. `clockpoc` (this VM): `epoll_wait(ms)` and `time.Sleep` wake ~1 ms late at
+   50-200 us targets; `nanosleep` ~85 us p99 at 26% CPU; sleep+spin 14-35 us at 100% of a core.
+5. **Low initial rate (measured).** `bonding_initial_rate_mbps: 1` queues TCP's first burst, RTT reads 109 ms against
+   a 47 ms base, and CUBIC leaves slow start at cwnd 27.
+
+## Still open
+
+- **Fast copy lost (1% random loss on both lines): still ~2.5 Mbit/s even with `StrictDuplication`** (**measured**).
+  The slow line's copy fills the hole ~25 ms later, which TCP reads as reordering (41 of 41 recoveries spurious,
+  `lost=0`). A resequencing hold sized to the line skew should fix it without touching first-packet-wins.
+  **Attempt, inconclusive:** a default-off `Receiver` override (TCP `FirstArrival` off, timeout fixed at 30/50 ms) did
+  not change `late`/spurious counts at all. Not committed. Likely cause (**unverified**): the receiver rebuilds its
+  reorder state with `DefaultReorderConfig()` (`receiver.go` ~line 521), resetting the override.
+- The fast lane does not engage under random loss (`lanePackets=0` at 1% loss; reason not traced).
+- The "reorder hold" (~100 ms in the rig, adaptive formula in `Receiver.updateReorderBudget`) is not applied to TCP
+  while `FirstArrivalTCP` is on (`deadlineFlushes=0` in every run), so it is not the latency source for TCP here.
+- Only gVisor TCP was tested; Windows/Linux endpoints are **unverified**. All numbers are one or two runs.
+
+## Next steps
+
+1. Enable `StrictDuplication` in client and server configs behind a flag; test on a real two-line setup.
+2. Server loop: poll below 1 ms like the client, or use `nanosleep` for the gaps.
+3. Find why the receiver hold override had no effect; then re-run the 1% loss case with a skew-sized hold.
+4. Raise `bonding_initial_rate_mbps`, or seed it from measured line rate.
