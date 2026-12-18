@@ -286,6 +286,8 @@ type emuCase struct {
 func ms(n int) time.Duration { return time.Duration(n) * time.Millisecond }
 
 var emuCases = []emuCase{
+	{"single80_20ms", []emuLine{{80, ms(20), ms(5), 0, ms(60)}}, []emuLine{{80, ms(20), ms(5), 0, ms(60)}}},
+	{"single80_45ms", []emuLine{{80, ms(45), ms(15), 0, ms(60)}}, []emuLine{{80, ms(45), ms(15), 0, ms(60)}}},
 	{"sym80_15ms", []emuLine{{80, ms(15), ms(1), 0, ms(60)}, {80, ms(15), ms(1), 0, ms(60)}}, []emuLine{{80, ms(15), ms(1), 0, ms(60)}, {80, ms(15), ms(1), 0, ms(60)}}},
 	{"fast20j5_slow45j15", []emuLine{{80, ms(20), ms(5), 0, ms(60)}, {80, ms(45), ms(15), 0, ms(60)}}, []emuLine{{80, ms(20), ms(5), 0, ms(60)}, {80, ms(45), ms(15), 0, ms(60)}}},
 	{"fast20j5_slow45j15_loss1pct", []emuLine{{80, ms(20), ms(5), .01, ms(60)}, {80, ms(45), ms(15), .01, ms(60)}}, []emuLine{{80, ms(20), ms(5), .01, ms(60)}, {80, ms(45), ms(15), .01, ms(60)}}},
@@ -473,9 +475,15 @@ func emuRun(t *testing.T, tc emuCase, download bool) {
 
 	// Client: the real bond client, uplinks on 127.0.0.1 and 127.0.0.2 so the emulator can tell the lines apart.
 	pol := bond.PathPolicy{Role: bond.Primary, UploadMbps: 80, DownloadMbps: 80}
+	var specs []uplink.Spec
+	var pols []bond.PathPolicy
+	for i := range tc.up {
+		specs = append(specs, uplink.Spec{Addr: netip.MustParseAddr(fmt.Sprintf("127.0.0.%d", i+1)), Buffer: 8 << 20})
+		pols = append(pols, pol)
+	}
 	c, err := client.New(client.Config{Key: key, Session: session, Server: en.front.LocalAddr().(*net.UDPAddr).AddrPort(),
-		Uplinks:  []uplink.Spec{{Addr: netip.MustParseAddr("127.0.0.1"), Buffer: 8 << 20}, {Addr: netip.MustParseAddr("127.0.0.2"), Buffer: 8 << 20}},
-		Policies: []bond.PathPolicy{pol, pol}, MTU: 1280 + bond.Overhead + 24, InitialMbps: initial, MaxMbps: 100, StripeAbove: stripe, FastLaneAbove: lane,
+		Uplinks:  specs,
+		Policies: pols, MTU: 1280 + bond.Overhead + 24, InitialMbps: initial, MaxMbps: 100, StripeAbove: stripe, FastLaneAbove: lane,
 		Deliver: func(p []byte) { nDeliver.Add(1); appDev.Write([][]byte{append([]byte(nil), p...)}, 0) }})
 	if err != nil {
 		t.Fatal(err)
@@ -498,7 +506,7 @@ func emuRun(t *testing.T, tc emuCase, download bool) {
 			}
 		}
 	}()
-	for deadline := time.Now().Add(15 * time.Second); c.Snapshot().Ready < 2; {
+	for deadline := time.Now().Add(15 * time.Second); c.Snapshot().Ready < len(tc.up); {
 		if time.Now().After(deadline) {
 			t.Fatalf("lines never became ready: %+v", c.Snapshot().Paths)
 		}
