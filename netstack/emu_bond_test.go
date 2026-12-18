@@ -308,7 +308,41 @@ func tcpInfo(c net.Conn) string {
 	if err := ep.GetSockOpt(&i); err != nil {
 		return err.String()
 	}
-	return fmt.Sprintf("cwnd=%d ssthresh=%d rtt=%v rttvar=%v rto=%v reorderSeen=%v ca=%v", i.SndCwnd, i.SndSsthresh, i.RTT.Round(time.Millisecond), i.RTTVar.Round(time.Millisecond), i.RTO.Round(time.Millisecond), i.ReorderSeen, i.CcState)
+	return fmt.Sprintf("cwnd=%d ssthresh=%d rtt=%v rttvar=%v rto=%v reorderSeen=%v ca=%v %s", i.SndCwnd, i.SndSsthresh, i.RTT.Round(time.Millisecond), i.RTTVar.Round(time.Millisecond), i.RTO.Round(time.Millisecond), i.ReorderSeen, i.CcState, sndInternals(ep))
+}
+
+// sndInternals reads gVisor's private tcp.Endpoint.snd.TCPSenderState via reflect (racy read, diagnostics only).
+func sndInternals(ep tcpip.Endpoint) (out string) {
+	defer func() {
+		if r := recover(); r != nil {
+			out = fmt.Sprint("snd?", r)
+		}
+	}()
+	v := reflect.ValueOf(ep)
+	for v.Kind() == reflect.Ptr || v.Kind() == reflect.Interface {
+		v = v.Elem()
+	}
+	sf := v.FieldByName("snd")
+	if !sf.IsValid() {
+		return "snd=none"
+	}
+	sp := reflect.NewAt(sf.Type(), unsafe.Pointer(sf.UnsafeAddr())).Elem()
+	if sp.IsNil() {
+		return "snd=nil"
+	}
+	st := sp.Elem().FieldByName("TCPSenderState")
+	g := func(n string) int64 {
+		f := st.FieldByName(n)
+		switch f.Kind() {
+		case reflect.Int, reflect.Int64:
+			return f.Int()
+		default:
+			return int64(f.Uint())
+		}
+	}
+	fr := st.FieldByName("FastRecovery")
+	return fmt.Sprintf("out=%d sacked=%d sndWnd=%d inflightB=%d dupAcks=%d inFR=%v maxPayload=%d",
+		g("Outstanding"), g("SackedOut"), g("SndWnd"), g("SndNxt")-g("SndUna"), g("DupAckCount"), fr.FieldByName("Active").Bool(), g("MaxPayloadSize"))
 }
 
 func envFloat(name string, def float64) float64 {

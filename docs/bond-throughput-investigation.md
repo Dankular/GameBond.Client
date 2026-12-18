@@ -107,3 +107,29 @@ mobile line that is wasted data volume and queueing delay for other traffic on t
 2. Server loop: poll below 1 ms like the client, or use `nanosleep` for the gaps.
 3. Find why the receiver hold override had no effect; then re-run the 1% loss case with a skew-sized hold.
 4. Raise `bonding_initial_rate_mbps`, or seed it from measured line rate.
+
+## Loss decay on similar-delay lines (1% random loss per line), sender internals
+
+Rig additions: `tcpInfo()` now also prints gVisor's private `Endpoint.snd.TCPSenderState` (outstanding, SndWnd,
+SndNxt-SndUna, dup acks, fast-recovery flag) via reflect. Case `sym80_15ms_loss1pct`, upload, `GB_STRICT=1 GB_INITIAL=60`, 12 s.
+
+**Measured (two runs, single-run variance is large: mean 8.6 and 17.9 Mbit/s):**
+- The TCP sender is window-limited, not stalled: `outstanding == cwnd` every second, SndWnd ~520 KB (receiver window is not the limit),
+  RTT 35 ms, RTO 200 ms, 0 timeouts. The earlier "cwnd 286 but only 740 pkt/s" reading was therefore wrong as a stall; at RTT 35 ms
+  cwnd 21-127 packets of 1200 B is 5-35 Mbit/s, which matches the observed rate.
+- ssthresh steps down 19 -> 67 -> 93 over a run: 3 recoveries (3 retransmits, 2 spurious) in 12 s. After each one cwnd regrows
+  by only ~15 packets/s (CUBIC from a small Wmax), far too slowly to get back to the ~2000-packet BDP.
+- Bond side in the same run: server reorder `late=178 skipped=178 lost=0`, i.e. about 0.8% of packets reach the receiver after
+  the cursor passed them (roughly the single-copy loss rate), delivered anyway, `deadlineFlushes=0`; budgets healthy
+  (backoffs=0, queues ~empty, 0 queue drops, only the ~1% random drops per line).
+
+**Source-read / inferred, NOT verified:**
+- Reading: each late packet is a copy whose twin was lost on the other line, arriving behind the next packet. Whether the
+  reorder distance is big enough to trigger gVisor's recovery (dupthresh/RACK) for the 2 spurious cases is not measured.
+- Order-of-magnitude check (inference, not a test): ~3 recoveries per ~8400 packets is ~3.6e-4 events/packet; the Reno/Mathis
+  bound for that is ~17 Mbit/s at 35 ms, the same order as the 8-18 Mbit/s seen. So the decay looks like "a few recovery
+  events cap a loss-based CC", not a bond stall. Untested.
+
+**Next (not done):** log the reorder distance (packets and ms) of each `late` packet at the server delivery point; TCP-only control with
+~3e-4 loss to confirm the cap; then try a TCP-only resequencing hold sized to the copy skew (the earlier override likely reset by
+`receiver.go` ~521, unverified).
