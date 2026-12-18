@@ -89,6 +89,13 @@ mobile line that is wasted data volume and queueing delay for other traffic on t
   **Attempt, inconclusive:** a default-off `Receiver` override (TCP `FirstArrival` off, timeout fixed at 30/50 ms) did
   not change `late`/spurious counts at all. Not committed. Likely cause (**unverified**): the receiver rebuilds its
   reorder state with `DefaultReorderConfig()` (`receiver.go` ~line 521), resetting the override.
+- **1% random loss, baselines (measured, 15 s, `StrictDuplication` on, initial 60):** one 80 Mbit/s line alone 2.5 Mbit/s
+  (real TCP loss, 34 fast retransmits); two uneven lines 2.3 Mbit/s (no gain from duplication, 43 late packets);
+  **two similar-delay lines (15 ms both) start at 68 Mbit/s then decay to 4-8 Mbit/s** with `late=267`, `lost=0` and
+  only 2 TCP retransmits. In that run the bond's own budgets did not back off (rate 100, `backoffs=0`) and its queues
+  were empty, while the TCP sender had cwnd 286 / rtt 35 ms (room for ~8000 pkt/s) but emitted ~740 pkt/s.
+  **Cause not found (unverified).** Duplication should make 1% loss on each line nearly invisible (both copies lost
+  ~0.01%), so this is where the bond is still penalised relative to what it should deliver.
 - The fast lane does not engage under random loss (`lanePackets=0` at 1% loss; reason not traced).
 - The "reorder hold" (~100 ms in the rig, adaptive formula in `Receiver.updateReorderBudget`) is not applied to TCP
   while `FirstArrivalTCP` is on (`deadlineFlushes=0` in every run), so it is not the latency source for TCP here.

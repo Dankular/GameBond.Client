@@ -286,6 +286,8 @@ type emuCase struct {
 func ms(n int) time.Duration { return time.Duration(n) * time.Millisecond }
 
 var emuCases = []emuCase{
+	{"single80_20ms_loss1pct", []emuLine{{80, ms(20), ms(5), .01, ms(60)}}, []emuLine{{80, ms(20), ms(5), .01, ms(60)}}},
+	{"sym80_15ms_loss1pct", []emuLine{{80, ms(15), ms(1), .01, ms(60)}, {80, ms(15), ms(1), .01, ms(60)}}, []emuLine{{80, ms(15), ms(1), .01, ms(60)}, {80, ms(15), ms(1), .01, ms(60)}}},
 	{"slow20x2", []emuLine{{20, ms(30), ms(3), 0, ms(80)}, {20, ms(30), ms(3), 0, ms(80)}}, []emuLine{{20, ms(30), ms(3), 0, ms(80)}, {20, ms(30), ms(3), 0, ms(80)}}},
 	{"fast80_mobile15", []emuLine{{80, ms(20), ms(5), 0, ms(60)}, {15, ms(50), ms(20), 0, ms(100)}}, []emuLine{{80, ms(20), ms(5), 0, ms(60)}, {15, ms(50), ms(20), 0, ms(100)}}},
 	{"single80_20ms", []emuLine{{80, ms(20), ms(5), 0, ms(60)}}, []emuLine{{80, ms(20), ms(5), 0, ms(60)}}},
