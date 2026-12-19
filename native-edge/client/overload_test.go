@@ -25,3 +25,14 @@ func TestExitLoadPressure(t *testing.T) {
 		}
 	}
 }
+
+func TestExitLoadParsesDrain(t *testing.T) {
+	l, ok := parseExitLoad([]byte(`{"cpu":3,"load1":0.1,"cores":2,"psi":0,"drain":true}`))
+	if !ok || !l.Drain {
+		t.Fatalf("a draining report must parse as draining: %+v %v", l, ok)
+	}
+	l, ok = parseExitLoad([]byte(`{"cpu":3,"load1":0.1,"cores":2,"psi":0}`))
+	if !ok || l.Drain {
+		t.Fatalf("a normal report must not be draining: %+v %v", l, ok)
+	}
+}

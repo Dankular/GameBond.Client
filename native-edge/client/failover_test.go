@@ -298,3 +298,44 @@ func TestSameWayEvidenceBlamesTheServerOnlyWhereTheStandbyIsAudible(t *testing.T
 		t.Fatalf("evidence text %q", got)
 	}
 }
+
+// A draining exit is left before it goes away: the client moves to the ready standby while the old exit is still up,
+// and a standby that is itself draining is not chosen.
+func TestActiveExitDrainMovesClientToReadyStandby(t *testing.T) {
+	probeFirst, probeEvery, probeTimeout = 300*time.Millisecond, time.Hour, 2*time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	key, session := bytes.Repeat([]byte{9}, 32), bytes.Repeat([]byte{8}, 16)
+	var gotA, gotB counted
+	var drainA atomic.Bool
+	report := func(drain *atomic.Bool) func() []byte {
+		return func() []byte {
+			if drain != nil && drain.Load() {
+				return []byte(`{"cpu":1,"load1":0.1,"cores":2,"psi":0,"drain":true}`)
+			}
+			return []byte(`{"cpu":1,"load1":0.1,"cores":2,"psi":0}`)
+		}
+	}
+	a := loopbackServerWith(t, ctx, key, session, gotA.add, nil, report(&drainA))
+	b := loopbackServerWith(t, ctx, key, session, gotB.add, nil, report(nil))
+	switched := make(chan string, 4)
+	c := failoverClient(t, ctx, key, session, a, b, switched)
+	waitReady(t, c, 2, 8*time.Second)
+	sendN(t, c, 0, 100, &gotA, 10*time.Second)
+	select {
+	case to := <-switched:
+		t.Fatalf("moved to %s while nothing was draining", to)
+	case <-time.After(2 * time.Second):
+	}
+	drainA.Store(true)
+	select {
+	case to := <-switched:
+		if to != b.String() {
+			t.Fatalf("drained to %s, want the standby %s", to, b)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("a draining active exit did not move the client: %+v", c.Snapshot().Exit)
+	}
+	waitReady(t, c, 2, 8*time.Second)
+	sendN(t, c, 1000, 100, &gotB, 10*time.Second)
+}

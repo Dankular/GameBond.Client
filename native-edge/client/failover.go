@@ -683,6 +683,11 @@ func (c *Client) failoverTick(now time.Time) error {
 			return c.promote(slow, now, failReason(slow)+" ("+describeHearing(f.activeHeard, slow.heard, live, now)+")", true)
 		}
 	}
+	if f.silent < f.fast {
+		if target, reason := c.drainTarget(now); target != nil {
+			return c.promote(target, now, reason, false)
+		}
+	}
 	if f.silent < f.fast && !moveOnlyOnFailure {
 		if target, reason := c.overloadTarget(now); target != nil {
 			return c.promote(target, now, reason, false)

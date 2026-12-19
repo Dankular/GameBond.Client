@@ -27,6 +27,7 @@ type exitLoad struct {
 	CPU   float64 `json:"cpu"`
 	Load1 float64 `json:"load1"`
 	PSI   float64 `json:"psi"`
+	Drain bool    `json:"drain"` // the exit is about to be restarted on purpose
 }
 
 func parseExitLoad(raw []byte) (exitLoad, bool) {
@@ -41,6 +42,44 @@ func parseExitLoad(raw []byte) (exitLoad, bool) {
 func (l exitLoad) pressure() float64 {
 	p := max(l.PSI/overloadPSI, l.CPU/overloadCPU)
 	return max(p, l.Load1/float64(l.Cores)/overloadLoadPerCPU)
+}
+
+// drainTarget returns the standby to move to when the active exit announces that it is about to be restarted on
+// purpose (an upgrade): make before break, so the move happens while the old exit still carries traffic and no
+// packet waits for a silence timeout. Standbys that are draining themselves are never chosen. It is a planned move
+// and ignores the overload hold and cooldown; with no ready standby the client stays where it is.
+func (c *Client) drainTarget(now time.Time) (*candidate, string) {
+	f := &c.fo
+	if c.recv == nil || f.standby == nil {
+		return nil, ""
+	}
+	raw, at := c.recv.PeerLoad()
+	active, ok := parseExitLoad(raw)
+	if !ok || !active.Drain || now.Sub(at) > overloadFresh {
+		return nil, ""
+	}
+	var best *candidate
+	activeLast := c.isLastResort(f.servers[f.active])
+	for _, cand := range f.standby.cands {
+		if !cand.ready || cand.st == nil || cand.st.recv == nil || now.Sub(cand.lastAuth) > max(aliveWithin, adaptiveTimeout(cand.rtt, f.after)) {
+			continue
+		}
+		if cand.lastResort && !activeLast {
+			continue
+		}
+		if raw, at := cand.st.recv.PeerLoad(); now.Sub(at) <= overloadFresh {
+			if l, ok := parseExitLoad(raw); ok && l.Drain {
+				continue
+			}
+		}
+		if best == nil || preferred(cand, best) {
+			best = cand
+		}
+	}
+	if best == nil {
+		return nil, ""
+	}
+	return best, fmt.Sprintf("%s announced it is draining for an upgrade; %s is ready", f.servers[f.active].Addr(), best.addr.Addr())
 }
 
 // overloadTarget returns the standby to move to when the active exit has been overloaded for overloadHold, or nil.
