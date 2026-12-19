@@ -57,7 +57,12 @@ type Config struct {
 	// them on every pass, which on a fast line spins the loop; 250us keeps them far finer than the 1 ms wake while
 	// freeing CPU for the data path (measured +14% at the CPU ceiling in the rig).
 	HousekeepingInterval time.Duration
-	CoDel                bool // per-flow CoDel with ECN marking on the bulk queue
+	// SendBatch sends plain UDP uplink frames with one sendmmsg call per uplink per loop pass instead of one write per
+	// frame (Linux only; other platforms ignore it). Frames wait at most until the end of the pass.
+	SendBatch bool
+	// RepairFastDup sends each repair request and resend twice so one lost one does not cost a round trip.
+	RepairFastDup bool
+	CoDel         bool // per-flow CoDel with ECN marking on the bulk queue
 	// ECN enables RFC 6040 outer-header ECN on raw UDP uplinks. Support is
 	// advertised in the existing version exchange; legacy exits receive no ECT.
 	ECN bool
@@ -131,6 +136,7 @@ type inbound struct {
 
 type Client struct {
 	cfg         Config
+	batch       *sendBatcher // non-nil only inside Run with Config.SendBatch
 	recv        *bond.Receiver
 	sender      *bond.Sender
 	queue       *bond.TransmitQueue
@@ -382,6 +388,11 @@ func (c *Client) write(d bond.Datagram) error {
 	if dscp := d.TrafficClass & 0xfc; dscp != 0 {
 		return writeUDPWithDSCP(c.conns[d.Local], d.Frame, d.Endpoint, dscp)
 	}
+	if c.batch != nil {
+		if queued, err := c.batch.add(d.Local, d.Frame, d.Endpoint); queued || err != nil {
+			return err
+		}
+	}
 	_, err := c.conns[d.Local].WriteToUDPAddrPort(d.Frame, d.Endpoint)
 	return err
 }
@@ -410,6 +421,9 @@ func (c *Client) Run(ctx context.Context) error {
 	nextBulk := hrclock.Now()
 	lastSnap := time.Time{}
 	var lastHouse time.Time
+	if c.cfg.SendBatch {
+		c.batch = newSendBatcher(c.conns)
+	}
 	// Delivery runs on its own goroutine: handing a packet to the application
 	// side can block (a full pipe to the netstack), and the loop must keep
 	// reading the uplinks, pacing and answering feedback meanwhile. One
@@ -550,6 +564,11 @@ func (c *Client) Run(ctx context.Context) error {
 		}
 		if c.queue.Stats().QueuedPackets > 0 && !now.Before(nextBulk) {
 			if nextBulk, err = c.queue.Pump(now, c.write); err != nil {
+				return err
+			}
+		}
+		if c.batch != nil {
+			if err = c.batch.flush(); err != nil {
 				return err
 			}
 		}
@@ -906,6 +925,9 @@ func (c *Client) doRebind(req rebindRequest) rebindResult {
 		oldConn, oldSock := c.conns[i], c.socks[i]
 		c.conns[i], c.socks[i], c.specs[i], c.avail[i] = conn, sock, spec, live
 		c.ecnConns[i] = ecnEnabled
+		if c.batch != nil {
+			c.batch.rebind(i, conn)
+		}
 		c.lastRec[i] = time.Time{}
 		if err := c.recv.RebindClientPath(i, now, !live); err != nil {
 			res.err = err

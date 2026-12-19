@@ -299,3 +299,12 @@ runs them at most once per interval; 0 keeps the old behaviour. Efficiency agent
 Same-box pass after wiring it into the real client (one run each, 0 vs 250 us): sym80_15ms 65.6 / 65.6, uneven 1% loss 56.5 / 61.1, sym80 12 s with line 1 killed at 5 s 67.8 / 68.0 (no TCP timeouts either way).
 Below the CPU ceiling it makes no measurable difference (single runs, noisy); the live gain is UNVERIFIED. The earlier 40-47 on the uneven loss case after the VM restart was not reproduced (56-61 here), so it was most likely warm-up noise (not examined).
 Not done: sendmmsg/GSO, repair-cache copy removal, eligible-path memo (agent measured no gain: 280 vs 286).
+
+## Round 4: sendmmsg batching, repair-cache copy, RepairFastDup (all options, off by default except the cache copy)
+
+- **`client.Config.SendBatch` (rig `GB_SENDMMSG`)**, Linux only: plain-UDP uplink frames are queued per uplink and sent with one `sendmmsg` per uplink at the end of each loop pass (max 64 per call; a refused datagram is dropped and the rest go out).
+  Source-read: `Encode` allocates a fresh buffer per frame and nothing pools them, so queued frames stay valid. MEASURED BUG found and fixed in testing: `doRebind` swaps and closes the uplink socket, so the batcher kept a closed fd and the flow died ~4 s after a line kill
+  (0 Mbit/s, 3 TCP timeouts, reproduced twice); `batcher.rebind` now follows the rebind: kill case 68.0 Mbit/s, 0 timeouts. Throughput gain NOT measured (the rig at 80 Mbit/s is not CPU bound; the ceiling cases exist only in the agent's scratch copy). Carrier (TCP/TLS) uplinks, ECN/DSCP writes and standby probes still write directly.
+- **Repair cache**: duplicated copies of one packet now share one cached payload instead of copying it per line (cached bytes are never modified: source-read). Core tests pass.
+- **`RepairFastDup` (`SessionOptions.RepairFastDup`, `client.Config.RepairFastDup`, rig `GB_FASTDUP`)**: each repair request twice on the fastest line, each resend twice. UNPROVEN: uneven 1% loss 8 s runs read 62.1, 64.4, 43.3 (and 22.5 in the full pass) with it on, 64.4 and 65.2 with it off, but the case also read 40.4 with it off, so it is bimodal and these runs do not separate the effect. Needs a many-run comparison on a quiet machine before it is turned on.
+- Full pass with seed + throttle + sendmmsg + fast-dup: Core `go test ./...` passes; clean cases 65.0-65.6 Mbit/s upload; kill case 67.9, 0 timeouts.
