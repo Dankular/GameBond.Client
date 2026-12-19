@@ -47,6 +47,10 @@ func loopbackServerWith(t *testing.T, ctx context.Context, key, session []byte, 
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Both uplinks send every packet here, so the socket sees up to twice the payload rate in bursts. With the
+	// default receive buffer the kernel dropped a few datagrams (RcvbufErrors) and a packet whose two copies
+	// both fell in a burst never arrived, which made throughput tests flaky at 19990-ish of 20000.
+	_ = conn.SetReadBuffer(8 << 20)
 	var mu sync.Mutex
 	send := func(res bond.ReceiveResult) {
 		for _, d := range res.Send {

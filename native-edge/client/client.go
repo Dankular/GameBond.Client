@@ -46,10 +46,25 @@ type Config struct {
 	// FastLaneAbove is the sustained Mbit/s above which a bulk flow rides the best line alone with parity as the
 	// other line's reserve, instead of being duplicated on both (0 = off). First-packet-wins is unchanged.
 	FastLaneAbove float64
-	// StrictDuplication holds a duplicated bulk packet until its second copy fits on another line, so no packet leaves on a
-	// single line (a lone copy on the slower line arrives late and reads as loss to TCP). Off by default.
+	// StrictDuplication holds a duplicated bulk packet until its second copy fits on another line (see bond.Sender.SetStrictDuplication). Off by default.
 	StrictDuplication bool
-	CoDel       bool // per-flow CoDel with ECN marking on the bulk queue
+	// EvidenceHold makes TCP wait behind a hole for its twin on the other line and release it once every active line has
+	// delivered past it (see bond.Reorder.PushVia). Off by default.
+	EvidenceHold bool
+	// PolicySeed starts each path budget at this fraction of its link policy rate (0 = off, 0.5 recommended).
+	PolicySeed float64
+	// HousekeepingInterval limits how often the loop runs its timers, receiver tick and sender maintenance. Zero runs
+	// them on every pass, which on a fast line spins the loop; 250us keeps them far finer than the 1 ms wake while
+	// freeing CPU for the data path (measured +14% at the CPU ceiling in the rig).
+	HousekeepingInterval time.Duration
+	// SendBatch sends plain UDP uplink frames with one sendmmsg call per uplink per loop pass instead of one write per
+	// frame (Linux only; other platforms ignore it). Frames wait at most until the end of the pass.
+	SendBatch bool
+	// RepairFastDup sends each repair request and resend twice so one lost one does not cost a round trip.
+	RepairFastDup bool
+	// ShortStriped advertises the 16-byte striped header; it is used once the server advertises it too.
+	ShortStriped bool
+	CoDel        bool // per-flow CoDel with ECN marking on the bulk queue
 	// ECN enables RFC 6040 outer-header ECN on raw UDP uplinks. Support is
 	// advertised in the existing version exchange; legacy exits receive no ECT.
 	ECN bool
@@ -122,35 +137,36 @@ type inbound struct {
 }
 
 type Client struct {
-	cfg              Config
-	recv             *bond.Receiver
-	sender           *bond.Sender
-	queue            *bond.TransmitQueue
-	qos              *bond.AdaptiveQoS
-	conns            []*net.UDPConn
-	ecnConns         []bool
-	socks            []*carrier.Socket // nil entry: plain UDP
-	lastRec          []time.Time
-	lastRx           []time.Time // last frame of any kind from each uplink's socket; zero until the first one
-	lastRecycle      []time.Time
-	forceRebind      map[int]bool
-	loop             LoopStats
-	incoming         chan inbound
-	submit           chan bond.QueuedPacket
-	policies         chan []bond.PathPolicy
-	hints            chan pathHintMsg
-	stripe           chan float64 // runtime stripe threshold changes, applied by the loop
-	once             sync.Once
-	mu               sync.Mutex
-	snapshot         Snapshot
-	specs            []uplink.Spec
-	avail            []bool
-	rebind           chan rebindRequest
-	runCtx           context.Context
-	done             chan struct{}
+	cfg         Config
+	batch       *sendBatcher // non-nil only inside Run with Config.SendBatch
+	recv        *bond.Receiver
+	sender      *bond.Sender
+	queue       *bond.TransmitQueue
+	qos         *bond.AdaptiveQoS
+	conns       []*net.UDPConn
+	ecnConns    []bool
+	socks       []*carrier.Socket // nil entry: plain UDP
+	lastRec     []time.Time
+	lastRx      []time.Time // last frame of any kind from each uplink's socket; zero until the first one
+	lastRecycle []time.Time
+	forceRebind map[int]bool
+	loop        LoopStats
+	incoming    chan inbound
+	submit      chan bond.QueuedPacket
+	policies    chan []bond.PathPolicy
+	hints       chan pathHintMsg
+	stripe      chan float64 // runtime stripe threshold changes, applied by the loop
+	once        sync.Once
+	mu          sync.Mutex
+	snapshot    Snapshot
+	specs       []uplink.Spec
+	avail       []bool
+	rebind      chan rebindRequest
+	runCtx      context.Context
+	done        chan struct{}
 	// beat is the wall time (UnixNano) of the engine loop's last pass. The loop wakes every millisecond, so a beat
 	// that stops moving means the loop is blocked: see LoopBeat and the hang watchdog in cmd/client.
-	beat atomic.Int64
+	beat             atomic.Int64
 	rebinds          uint64
 	serverPtr        atomic.Pointer[netip.AddrPort]
 	fo               failoverState
@@ -374,6 +390,11 @@ func (c *Client) write(d bond.Datagram) error {
 	if dscp := d.TrafficClass & 0xfc; dscp != 0 {
 		return writeUDPWithDSCP(c.conns[d.Local], d.Frame, d.Endpoint, dscp)
 	}
+	if c.batch != nil {
+		if queued, err := c.batch.add(d.Local, d.Frame, d.Endpoint); queued || err != nil {
+			return err
+		}
+	}
 	_, err := c.conns[d.Local].WriteToUDPAddrPort(d.Frame, d.Endpoint)
 	return err
 }
@@ -401,6 +422,10 @@ func (c *Client) Run(ctx context.Context) error {
 	close(closed)
 	nextBulk := hrclock.Now()
 	lastSnap := time.Time{}
+	var lastHouse time.Time
+	if c.cfg.SendBatch {
+		c.batch = newSendBatcher(c.conns)
+	}
 	// Delivery runs on its own goroutine: handing a packet to the application
 	// side can block (a full pipe to the netstack), and the loop must keep
 	// reading the uplinks, pacing and answering feedback meanwhile. One
@@ -511,20 +536,24 @@ func (c *Client) Run(ctx context.Context) error {
 		now := hrclock.Now()
 		c.beat.Store(time.Now().UnixNano())
 		busyFrom := now
-		if err := c.carrierTick(now); err != nil {
-			return err
-		}
-		res, err := c.recv.Tick(now)
-		if err != nil {
-			return err
-		}
-		handle(res, now)
-		if err = c.failoverTick(now); err != nil {
-			return err
-		}
-		c.deafWatchdog(now)
-		if err = c.sender.Maintenance(now, c.write); err != nil {
-			return err
+		var err error
+		if c.cfg.HousekeepingInterval <= 0 || now.Sub(lastHouse) >= c.cfg.HousekeepingInterval {
+			lastHouse = now
+			if err = c.carrierTick(now); err != nil {
+				return err
+			}
+			var res bond.ReceiveResult
+			if res, err = c.recv.Tick(now); err != nil {
+				return err
+			}
+			handle(res, now)
+			if err = c.failoverTick(now); err != nil {
+				return err
+			}
+			c.deafWatchdog(now)
+			if err = c.sender.Maintenance(now, c.write); err != nil {
+				return err
+			}
 		}
 		if c.cfg.ExitFlowBalance {
 			if err = c.maintainFlowExitQueues(now); err != nil {
@@ -537,6 +566,11 @@ func (c *Client) Run(ctx context.Context) error {
 		}
 		if c.queue.Stats().QueuedPackets > 0 && !now.Before(nextBulk) {
 			if nextBulk, err = c.queue.Pump(now, c.write); err != nil {
+				return err
+			}
+		}
+		if c.batch != nil {
+			if err = c.batch.flush(); err != nil {
 				return err
 			}
 		}
@@ -893,6 +927,9 @@ func (c *Client) doRebind(req rebindRequest) rebindResult {
 		oldConn, oldSock := c.conns[i], c.socks[i]
 		c.conns[i], c.socks[i], c.specs[i], c.avail[i] = conn, sock, spec, live
 		c.ecnConns[i] = ecnEnabled
+		if c.batch != nil {
+			c.batch.rebind(i, conn)
+		}
 		c.lastRec[i] = time.Time{}
 		if err := c.recv.RebindClientPath(i, now, !live); err != nil {
 			res.err = err
