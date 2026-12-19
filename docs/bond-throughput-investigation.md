@@ -283,3 +283,11 @@ Core `go test ./...` passes; new unit test for two concurrent holes.
 - *Startup ramp:* after ~3 s the budget rate is not the limit; TCP is (initial 1 Mbit/s pacer queues the first burst, RTT reads 105 ms vs 32, CUBIC exits slow start at cwnd 27). Seeding each path at 0.5 x its policy rate
   (`Budget.SeedFromPolicy`, re-seeded after the handshake rebuild at client_receiver.go ~127) reached 90% in 2-3 s with 0 retransmits and 0 queue drops on 80/80, 20/20 and uneven lines (default: not reached in ~10 s).
   Depends on policy accuracy: policy 80 on a real 20 line repeats the overshoot (~200 drops). Possible bug, not investigated: under strict duplication a slow line's pacer caps the whole flow at that line's rate.
+
+## Startup seed (`PolicySeed`, off by default)
+
+`SessionOptions.PolicySeed` / `client.Config.PolicySeed` (rig: `GB_SEED`): a path still in its first startup and with no ack yet starts at `PolicySeed` x its policy rate
+(upload on the client, download on the server) instead of the global initial rate. Never lowers a rate, capped by the maximum, ignored for bad policies; 0.5 recommended.
+MEASURED (rig, one 5 s run each, uneven 1% loss case, `GB_INITIAL=1`): 5.7 Mbit/s without the seed, 40.9 with 0.5. With `GB_INITIAL=60` (quick.sh default) the seed changes nothing structural.
+Core `go test ./...` passes; unit test `TestSeedFromPolicy`. UNVERIFIED: live policy accuracy (a policy far above the real line overshoots, ~200 queue drops in the agent's test) and the real client/server configs do not set it yet.
+Note: the rig VM was restarted before these runs; the uneven-loss upload read 40-47 Mbit/s here with the seed off as well, against 61.6 earlier, so absolute numbers are not comparable across the restart (cause not examined).

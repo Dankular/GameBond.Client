@@ -51,7 +51,9 @@ type Config struct {
 	// EvidenceHold makes TCP wait behind a hole for its twin on the other line and release it once every active line has
 	// delivered past it (see bond.Reorder.PushVia). Off by default.
 	EvidenceHold bool
-	CoDel       bool // per-flow CoDel with ECN marking on the bulk queue
+	// PolicySeed starts each path budget at this fraction of its link policy rate (0 = off, 0.5 recommended).
+	PolicySeed float64
+	CoDel      bool // per-flow CoDel with ECN marking on the bulk queue
 	// ECN enables RFC 6040 outer-header ECN on raw UDP uplinks. Support is
 	// advertised in the existing version exchange; legacy exits receive no ECT.
 	ECN bool
@@ -124,35 +126,35 @@ type inbound struct {
 }
 
 type Client struct {
-	cfg              Config
-	recv             *bond.Receiver
-	sender           *bond.Sender
-	queue            *bond.TransmitQueue
-	qos              *bond.AdaptiveQoS
-	conns            []*net.UDPConn
-	ecnConns         []bool
-	socks            []*carrier.Socket // nil entry: plain UDP
-	lastRec          []time.Time
-	lastRx           []time.Time // last frame of any kind from each uplink's socket; zero until the first one
-	lastRecycle      []time.Time
-	forceRebind      map[int]bool
-	loop             LoopStats
-	incoming         chan inbound
-	submit           chan bond.QueuedPacket
-	policies         chan []bond.PathPolicy
-	hints            chan pathHintMsg
-	stripe           chan float64 // runtime stripe threshold changes, applied by the loop
-	once             sync.Once
-	mu               sync.Mutex
-	snapshot         Snapshot
-	specs            []uplink.Spec
-	avail            []bool
-	rebind           chan rebindRequest
-	runCtx           context.Context
-	done             chan struct{}
+	cfg         Config
+	recv        *bond.Receiver
+	sender      *bond.Sender
+	queue       *bond.TransmitQueue
+	qos         *bond.AdaptiveQoS
+	conns       []*net.UDPConn
+	ecnConns    []bool
+	socks       []*carrier.Socket // nil entry: plain UDP
+	lastRec     []time.Time
+	lastRx      []time.Time // last frame of any kind from each uplink's socket; zero until the first one
+	lastRecycle []time.Time
+	forceRebind map[int]bool
+	loop        LoopStats
+	incoming    chan inbound
+	submit      chan bond.QueuedPacket
+	policies    chan []bond.PathPolicy
+	hints       chan pathHintMsg
+	stripe      chan float64 // runtime stripe threshold changes, applied by the loop
+	once        sync.Once
+	mu          sync.Mutex
+	snapshot    Snapshot
+	specs       []uplink.Spec
+	avail       []bool
+	rebind      chan rebindRequest
+	runCtx      context.Context
+	done        chan struct{}
 	// beat is the wall time (UnixNano) of the engine loop's last pass. The loop wakes every millisecond, so a beat
 	// that stops moving means the loop is blocked: see LoopBeat and the hang watchdog in cmd/client.
-	beat atomic.Int64
+	beat             atomic.Int64
 	rebinds          uint64
 	serverPtr        atomic.Pointer[netip.AddrPort]
 	fo               failoverState
