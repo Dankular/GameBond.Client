@@ -133,3 +133,27 @@ SndNxt-SndUna, dup acks, fast-recovery flag) via reflect. Case `sym80_15ms_loss1
 **Next (not done):** log the reorder distance (packets and ms) of each `late` packet at the server delivery point; TCP-only control with
 ~3e-4 loss to confirm the cap; then try a TCP-only resequencing hold sized to the copy skew (the earlier override likely reset by
 `receiver.go` ~521, unverified).
+
+## Cause of the 1% loss decay found, and a fix that works on similar lines (rig, single 8 s runs)
+
+**Measured cause:** with first-arrival TCP delivery, a packet whose copy on the first line is lost is delivered when its twin
+arrives, 2-15 sequence numbers after the packets that overtook it (late-distance histogram at the server reorder buffer,
+`late` 157-268 per run, mostly 2-7, up to 15; two runs). gVisor's duplicate-ACK threshold is 3, so these are read as loss:
+3-4 recoveries per 8-12 s (2-3 spurious), each cutting CUBIC's window, which then regrows ~15 packets/s. That is why
+throughput decays from ~68 to 4-8 Mbit/s with healthy bond budgets.
+
+**Fix tested (default off, TEMPORARY env knob `GB_TCPHOLD_MS`, in `Core/bond/debug_latedist.go` + hooks in `receiver.go`
+updateReorderBudget and `reorder.go` DefaultReorderConfig):** make TCP wait for the twin instead of first-arrival delivery
+(`FirstArrivalTCP=false`) with a hole timeout sized to the measured copy skew. Nothing is lost or reordered at line level; FPW
+is untouched; only packets behind a hole (~1%) wait.
+- Similar lines, 1% loss/line, fixed 10 ms: **67.1 Mbit/s steady for 8 s, 0 retransmits, late=0** (control 24.5).
+  Fixed 20 ms: 54.4 (4 real double losses flushed at the timeout, 4 retransmits).
+  Adaptive (`auto`: 1.25*skewPeak + 4*jitter + 2 ms = 12.1 ms): 56.5, 2 retransmits (2 deadline flushes).
+- Uneven lines (20 ms vs 45 ms, +-5/+-15 jitter), 1% loss: **not fixed.** Fixed 35 ms: 5.2 (twin arrives later than 35 ms,
+  7 deadline flushes); fixed 50 ms: 24.4; auto (65.5 ms): 9.8, 0 deadline flushes yet late=6 and 3 spurious recoveries.
+  Why late packets still occur with a 65 ms hold is NOT known (unverified; candidates: another flush path in reorder.go, or
+  head-of-line stalls inflating the sender's RTT estimate).
+
+Also open: the hold delays every packet behind a hole by up to the twin's lag (fine at 12 ms, costly at 65 ms for games);
+needs a per-line-count / UDP-excluded design and a production flag before it replaces the temporary knob.
+`quick.sh` prints a late-distance line after each case.
