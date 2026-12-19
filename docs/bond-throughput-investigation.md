@@ -234,3 +234,23 @@ evidence hold and strict duplication, why ACKs were unaffected, and why an uploa
 no dip; upload-only 64.6 / 60.2 (was stuck at 30-40); 0 retransmits. Core `go test ./bond` passes (137 s).
 **Not done:** quick suite not re-run with the fix; real hardware; other front-to-back scans of `b.order` (SackMissed, LostPending,
 SackWithObservations) not examined; why the client snapshot shows the dead line ready and not suspect for ~5 s is still unexplained.
+
+## Research round (three subagents) and what changed (all rig, single runs; numbers noisy on a shared 4-CPU box)
+
+1. **Line-kill dip:** fixed, see the section above (`Budget.tailCur`).
+2. **Double-loss recoveries on uneven lines (agent trace + my re-run):** timeline of a double-lost packet (measured, 8 holes): hole opens +0; evidence marks it gone +35-37 ms
+   (slow line passes by 8 numbers); repair request leaves at once on both lines; sender resends within 0.03 ms; repair arrives +79-83 ms, under the 105-115 ms hold
+   timeout (0 deadline flushes, 0 late). The TCP recoveries were NOT slow repairs: the ~330 packets released together when the hold ends were rejected by the
+   server's inject queue (256-packet per-class cap): `Inject.Rejected` equalled TCP retransmits in 4 runs. **Fix:** `injectBulkClassFloor`=2048 (same as the transmit
+   side's `bulkClassFloor`) and a 4096-packet inject queue. Uneven 1% loss, 15 s: 46.6 / 48.3 (was 29-38). Not checked: download direction (client inject queue);
+   production config (`configs/server.example.json` uses class capacity 256, live nodes not inspected). Untested idea: ask for the repair earlier (~+10 ms) to cut the ~80 ms wait.
+3. **Stress test of the evidence hold (agent, 2 reps per config, hold OFF -> ON, Mbit/s):** never worse with the hold. Uneven 1% loss: 2-4 -> 28-33 (jitter x2: 31-33, x4: 21);
+   8 parallel flows uneven 1% loss: 20 -> 56-59; lines that reorder (`GB_LINE_REORDER=1`) similar 1% loss: 2.6-5.4 -> 61; interactive TCP (200 B / 20 ms, 12 KB / 100 ms) latency unchanged;
+   UDP is first-arrival and never held (source-read, `reorder.go` FirstArrivalUDP test precedes the TCP clause). Bugs found and fixed (tests in `reorder_evidence_bugs_test.go`): an idle flow coming back
+   got a stale-line "gone" verdict; line tables never shrank on NAT rebinds. I found and fixed a third: in the first 25-45 ms of a session only the fast line is known, so
+   the flow ran first-arrival and a lost opening packet caused a spurious recovery with ssthresh 7 (about 15% of 5 s runs ramped at 5-8 Mbit/s); the receiver now passes its ready-line count.
+   Still open from the agent: TCP timeouts (RTO) appear with the hold on in parallel-flow and some single-flow runs (cause UNVERIFIED, hypothesis: hold plus repair wait pushes delay past RTO);
+   one reordering-line run collapsed to 0.1 Mbit/s for 5 s with 16 RTOs and did not reproduce in 4 reruns; non-strict (single-copy) mode barely exercised; FEC-recovered packets use plain `Push` (flush held numbers below them);
+   snapshot/restore does not carry line state; fast-lane mode untested; real (non-gVisor) TCP stacks and real non-FIFO lines untested.
+**Result after all of this (5 s quick suite, evidence hold on):** clean 65.3 / 65.8 / 64.6; similar 1% loss 64.3; uneven 1% loss 26.6 in the suite run but 33-64 across 16 separate 5 s runs (worst 13.7, 17.9;
+median ~47); downloads ~20-24 (server wait patch not in the rig's mirrored loop). Core `go test ./...` passes.
