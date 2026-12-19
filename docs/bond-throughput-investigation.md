@@ -254,3 +254,12 @@ SackWithObservations) not examined; why the client snapshot shows the dead line 
    snapshot/restore does not carry line state; fast-lane mode untested; real (non-gVisor) TCP stacks and real non-FIFO lines untested.
 **Result after all of this (5 s quick suite, evidence hold on):** clean 65.3 / 65.8 / 64.6; similar 1% loss 64.3; uneven 1% loss 26.6 in the suite run but 33-64 across 16 separate 5 s runs (worst 13.7, 17.9;
 median ~47); downloads ~20-24 (server wait patch not in the rig's mirrored loop). Core `go test ./...` passes.
+
+## TCP retransmit timeouts under the evidence hold (partly traced, cause not found)
+
+Hunt: 15 s uneven-line 1% loss runs, hold on, until `timeouts>=1`. Caught in run 4 of 4 (earlier 3 runs: 0 timeouts; means 48.1 / 43.7 / 56.4 / 54.3).
+The caught run held 63-68 Mbit/s to t=7 s, then at ~t=8 s: cwnd 736 -> 200, TCP RTT 71 -> 153 ms, 1 RTO with 388 slow-start retransmits, then a ~7 s regrowth
+(41-55 Mbit/s). Server side at the end of that run: `deadlineFlushes=1`, `late=1` at distance 64+, `lost=0`, inject queue `rejected=0`. Reading (measured counters, inference
+for the sequence): one hole was not repaired within the 104 ms hold timeout, was released by the deadline, and the repaired packet then arrived as a late packet. Why that one repair missed
+the deadline (request or resend lost, request rate limit with several concurrent holes, or jitter on the slow line) is NOT determined; the earlier agent timeline of 8 ordinary holes had the repair
+arriving at +79-83 ms against the 105-115 ms timeout, so the margin is ~25 ms. Next: log hole open / request / resend / arrival for every hole in a long run and find the outlier.
