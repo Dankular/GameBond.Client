@@ -69,9 +69,20 @@ func writeHangDump(dir string, now, beat time.Time) (string, error) {
 		return "", err
 	}
 	defer f.Close()
-	fmt.Fprintf(f, "engine loop blocked: last pass %s (%s ago); dumped %s; pid %d\n\n", beat.Format(time.RFC3339Nano),
+	fmt.Fprintf(f, "engine loop blocked (or a Deliver call is stuck: the beat is the older of the two): last pass %s (%s ago); dumped %s; pid %d\n\n", beat.Format(time.RFC3339Nano),
 		now.Sub(beat).Round(time.Millisecond), now.Format(time.RFC3339Nano), os.Getpid())
 	return path, pprof.Lookup("goroutine").WriteTo(f, 2)
+}
+
+// watchBeat is the heartbeat the watchdog judges: the engine loop's last pass, or, while a Deliver call is in
+// progress, the moment that call began if it is older. Delivery runs on one goroutine for the whole inbound side, so
+// a Deliver stuck in a blocking write freezes the LAN and the PC's internet while the loop still answers BFD and keeps
+// the status file fresh (2026-12-19 21:38: four minutes of total outage that no watchdog saw).
+func watchBeat(loop, deliver time.Time) time.Time {
+	if deliver.IsZero() || (!loop.IsZero() && loop.Before(deliver)) {
+		return loop
+	}
+	return deliver
 }
 
 // startHangWatch runs until ctx ends. beat reports the engine loop's last pass; exit ends the process.

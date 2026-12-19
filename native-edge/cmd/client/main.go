@@ -789,7 +789,7 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 		go startDriverHealth(ctx, c, ids)
 	}
 	go func() { errs <- c.Run(ctx) }()
-	startHangWatch(ctx, filepath.Join(*rootFlag, ".runtime"), c.LoopBeat,
+	startHangWatch(ctx, filepath.Join(*rootFlag, ".runtime"), func() time.Time { return watchBeat(c.LoopBeat(), c.DeliverBeat()) },
 		func(f string, a ...any) { fmt.Fprintf(logOut, f+"\n", a...) }, spawnRecovery, os.Exit)
 	startDishWatch(ctx, cfg.Dish, c)
 	startDishGrid(ctx, cfg.Dish, c)
