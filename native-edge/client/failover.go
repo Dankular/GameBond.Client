@@ -472,6 +472,7 @@ func (c *Client) buildStack(server netip.AddrPort, now time.Time, plainOnly bool
 	s.SetFlowPinning(cfg.FlowPinning)
 	s.SetStripeAbove(cfg.StripeAbove)
 	s.SetFastLane(cfg.FastLaneAbove)
+	s.SetStrictDuplication(cfg.StrictDuplication)
 	s.SetParityRows(cfg.ParityRowsMin, cfg.ParityRowsMax)
 	s.EnableLossTracking(cfg.LossTracking)
 	s.SetLabMode(cfg.LabMode)
