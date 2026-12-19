@@ -183,3 +183,23 @@ Core `go test ./...` passes; two unit tests in `reorder_evidence_test.go`.
 cause not examined); mean of single runs, noisy; behaviour with a line killed mid-run, with scaled jitter, and when only one copy is sent
 (non-strict mode) is not tested; real lines being FIFO and the effect on non-gVisor TCP stacks are unverified; download direction
 still limited by the server 1 ms wait floor (not evidence-hold related, not re-tested with the hold on the client side).
+
+## Evidence hold, round 2: startup coverage, line-kill test (rig, single runs)
+
+**Finding (measured, trace of a 15 s uneven run):** the remaining uneven-line shortfall was not retransmits. The sender took one loss in
+the first second (ssthresh=7) and CUBIC then regrew slowly for ~12 s. Cause (source-read + consistent with the trace): the hold only
+engaged once the flow itself had delivered on two lines, so a new flow's first RTT ran on first-arrival.
+**Change:** line activity is now tracked reorder-wide (`Reorder.lineSeen`); a line that carries other flows but not yet this one still
+"owes" a new flow's holes for 250 ms (`orderedFlow.born`).
+
+**Measured after the change:** similar lines 1% loss: 65.1 (5 s), 64.7 (15 s); uneven lines 1% loss: 38.0 (5 s), 29.0 (15 s; 3 real
+recoveries, 0 spurious), quick suite 36.0; clean cases 65.5 / 67.0 / 65.3 (unchanged). Uneven loss target of 40 is still not met reliably.
+Core `go test ./bond` passes.
+
+**Line killed mid-run (new rig knob `GB_KILL=line:seconds`, uneven lines, no random loss, 14 s, hold off vs on):** 0 retransmits, 0 timeouts,
+0 lost, in all four runs (kill line 1 or line 0 at 6 s). Throughput dips for ~4 s (to ~24-44 Mbit/s) and recovers to ~65-70. Mean 57.8 / 57.3 off,
+58.0 / 56.0 on, so the hold neither stalls the flow nor changes the failover dip (the dip is the same without it; its cause is not examined).
+Line activity expires after 250 ms, which is what releases the hold.
+
+**Still open:** uneven-line loss at 29-38 vs target 40 (single runs, noisy; remaining recoveries are double losses repaired too late
+or not at all); killed-line dip itself; scaled jitter; non-strict (single-copy) mode; real-line FIFO assumption; non-gVisor TCP; downloads (1 ms floor).

@@ -88,6 +88,7 @@ type shaper struct {
 	sent    atomic.Int64
 	dropQ   atomic.Int64
 	dropR   atomic.Int64
+	dead    atomic.Bool // GB_KILL: the line has failed, everything offered is lost
 	maxBack atomic.Int64 // worst queueing delay seen, microseconds
 	done    chan struct{}
 }
@@ -99,6 +100,10 @@ func newShaper(cfg emuLine, out func([]byte)) *shaper {
 }
 
 func (s *shaper) in(p []byte) {
+	if s.dead.Load() {
+		s.dropR.Add(1)
+		return
+	}
 	now := time.Now()
 	s.mu.Lock()
 	if s.cfg.Loss > 0 && s.rng.Float64() < s.cfg.Loss {
@@ -513,6 +518,13 @@ func emuRun(t *testing.T, tc emuCase, download bool) {
 
 	// The lines.
 	en := newEmuNet(t, sock.LocalAddr().(*net.UDPAddr).AddrPort(), tc.up, tc.down, key, session)
+	if k := os.Getenv("GB_KILL"); k != "" { // "line:seconds": that line fails (all packets lost) after that many seconds
+		var line int
+		var at float64
+		if _, err := fmt.Sscanf(k, "%d:%f", &line, &at); err == nil && line < len(en.up) {
+			time.AfterFunc(time.Duration(at*float64(time.Second)), func() { en.up[line].dead.Store(true); en.down[line].dead.Store(true) })
+		}
+	}
 	defer en.close()
 
 	// Client: the real bond client, uplinks on 127.0.0.1 and 127.0.0.2 so the emulator can tell the lines apart.
