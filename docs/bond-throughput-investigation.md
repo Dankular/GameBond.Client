@@ -308,3 +308,12 @@ Not done: sendmmsg/GSO, repair-cache copy removal, eligible-path memo (agent mea
 - **Repair cache**: duplicated copies of one packet now share one cached payload instead of copying it per line (cached bytes are never modified: source-read). Core tests pass.
 - **`RepairFastDup` (`SessionOptions.RepairFastDup`, `client.Config.RepairFastDup`, rig `GB_FASTDUP`)**: each repair request twice on the fastest line, each resend twice. UNPROVEN: uneven 1% loss 8 s runs read 62.1, 64.4, 43.3 (and 22.5 in the full pass) with it on, 64.4 and 65.2 with it off, but the case also read 40.4 with it off, so it is bimodal and these runs do not separate the effect. Needs a many-run comparison on a quiet machine before it is turned on.
 - Full pass with seed + throttle + sendmmsg + fast-dup: Core `go test ./...` passes; clean cases 65.0-65.6 Mbit/s upload; kill case 67.9, 0 timeouts.
+
+## Round 5: 16-byte striped header (`ShortStriped` / `short_striped`, off by default)
+
+New frame kind `StripedShort` (26): body header flow(8) epoch(4) number(4) instead of flow(8) number(8) epoch(8): 8 bytes less per payload frame. Negotiation: each side that has the option on appends `;s16` to the build id in
+its VersionReq/VersionInfo (display-only field; the `|ecn=1` extension slot is untouched, so an older peer's ECN parsing still sees exactly `ecn=1`; unit-tested). A side sends the short form only to a path whose peer advertised it,
+only while the flow number and the path epoch fit 32 bits (path epochs are now generated as 32-bit values; a larger number falls back to the full form per frame). Receivers always accept it and rebuild the canonical Striped payload right after
+decode, so reorder, repair and migration logic see one format. All seven Striped send sites (bulk, three repair resends, FEC copy, failover replay) go through `Sender.stripedFrame`.
+MEASURED (rig, both ends on, one run each, sym80_15ms 10 s): steady ~70.1 Mbit/s vs ~69.7 with it off (+0.4, as arithmetic predicted: 8 B of 1365); kill case 68.5 vs 68.4, 0 timeouts. Core `go test ./...` passes.
+UNVERIFIED: against a real older server (the negotiation falls back to the full form by construction, tested only at unit level), and the repair-size accounting still budgets the 24-byte form (slightly conservative).

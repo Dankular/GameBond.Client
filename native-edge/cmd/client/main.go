@@ -86,6 +86,7 @@ type fileConfig struct {
 	PolicySeed         float64                      `json:"policy_seed"`         // start each line's budget at this fraction of its link policy rate (0 = off, 0.5 recommended)
 	HousekeepingMicros int                          `json:"housekeeping_micros"` // minimum microseconds between loop housekeeping passes (0 = every pass, 250 recommended on very fast lines)
 	SendBatch          bool                         `json:"send_batch"`          // Linux: one sendmmsg per uplink per loop pass
+	ShortStriped       bool                         `json:"short_striped"`       // 16-byte striped header once the server advertises it too
 	RepairFastDup      bool                         `json:"repair_fast_dup"`     // send repair requests and resends twice (unproven, see docs)
 	DelayControl       bool                         `json:"delay_control"`
 	Dish               *dishConfig                  `json:"dish"`
@@ -630,7 +631,7 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 			}
 		}, Key: key, Session: session, Server: peer, Uplinks: specs, Available: available,
 		MTU: clientMTU, Discover: cfg.PathMTU, Failover: cfg.FailoverReplay, FlowPinning: cfg.FlowPinning, StripeAbove: cfg.StripeAbove, FastLaneAbove: cfg.FastLaneAbove, CoDel: cfg.CoDel, ParityRowsMin: cfg.ParityRowsMin, ParityRowsMax: cfg.ParityRowsMax,
-		InitialMbps: max(cfg.InitialMbps, 1), MaxMbps: max(cfg.MaxMbps, 100), Deliver: routed.Deliver, Outer: outer, QoS: &qosSettings, LossTracking: cfg.LossTracking, LabMode: cfg.LabMode, CompactFrames: cfg.CompactFrames, DelayControl: cfg.DelayControl, StrictDuplication: cfg.StrictDuplication, EvidenceHold: cfg.EvidenceHold, PolicySeed: cfg.PolicySeed, HousekeepingInterval: time.Duration(cfg.HousekeepingMicros) * time.Microsecond, SendBatch: cfg.SendBatch, RepairFastDup: cfg.RepairFastDup}
+		InitialMbps: max(cfg.InitialMbps, 1), MaxMbps: max(cfg.MaxMbps, 100), Deliver: routed.Deliver, Outer: outer, QoS: &qosSettings, LossTracking: cfg.LossTracking, LabMode: cfg.LabMode, CompactFrames: cfg.CompactFrames, DelayControl: cfg.DelayControl, StrictDuplication: cfg.StrictDuplication, EvidenceHold: cfg.EvidenceHold, PolicySeed: cfg.PolicySeed, HousekeepingInterval: time.Duration(cfg.HousekeepingMicros) * time.Microsecond, SendBatch: cfg.SendBatch, RepairFastDup: cfg.RepairFastDup, ShortStriped: cfg.ShortStriped}
 	c, err := client.New(clientCfg)
 	if err != nil {
 		return err

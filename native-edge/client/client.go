@@ -62,7 +62,9 @@ type Config struct {
 	SendBatch bool
 	// RepairFastDup sends each repair request and resend twice so one lost one does not cost a round trip.
 	RepairFastDup bool
-	CoDel         bool // per-flow CoDel with ECN marking on the bulk queue
+	// ShortStriped advertises the 16-byte striped header; it is used once the server advertises it too.
+	ShortStriped bool
+	CoDel        bool // per-flow CoDel with ECN marking on the bulk queue
 	// ECN enables RFC 6040 outer-header ECN on raw UDP uplinks. Support is
 	// advertised in the existing version exchange; legacy exits receive no ECT.
 	ECN bool
