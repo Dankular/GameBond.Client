@@ -220,3 +220,17 @@ so the loss of rate is RTT inflation, not the bond queue. Killing only the clien
 the 12 s run (no recovery); killing only server->client recovers at ~5 s. At the kill the server flags the dead line `suspect` immediately,
 while the client's snapshot shows it `ready=true suspect=false` until `ready=false` ~5 s later (measured; why is not traced).
 Cause of the RTT inflation: UNKNOWN. Next: instrument per-packet latency at the client receive and server inject points across the kill.
+
+## Line-kill dip: cause found and fixed (Core `budget.go`, `TailLost` cursor)
+
+Found by a research subagent (profile + per-stage timestamps), re-verified by me. **Cause (measured + source-read):** `Sender.Maintenance` runs `tailProbe`
+every loop iteration; `Budget.TailLost` re-walked `b.order` from the front over every entry already marked lost. A dead line never acks, so its
+entries pile up (10k+ at ~2,500 frames/s) until `expire`; the client `Run` loop then runs slower than its input and packets wait in the
+`c.submit` channel (170-245 ms mean after the kill, ~0.1 ms before), which the snapshot's `QueuedPackets` does not count. CPU profile of the kill run:
+Maintenance 28%, tailProbe 21.6%, TailLost 20.5% flat (no-kill run: 11.7% / 1.5%). This also explains why the dip was independent of failover,
+evidence hold and strict duplication, why ACKs were unaffected, and why an upload-only kill never recovered.
+**Fix:** `Budget.tailCur` cursor; scan resumes after the last overdue entry; cleared at both `order.Remove` sites. Entries are never un-lost
+(no `lost = false` in budget.go/sack.go). **Measured (my runs, kill line 1 at 6 s, failover+strict+evidence):** both directions 67.4 / 64.1 Mbit/s mean,
+no dip; upload-only 64.6 / 60.2 (was stuck at 30-40); 0 retransmits. Core `go test ./bond` passes (137 s).
+**Not done:** quick suite not re-run with the fix; real hardware; other front-to-back scans of `b.order` (SackMissed, LostPending,
+SackWithObservations) not examined; why the client snapshot shows the dead line ready and not suspect for ~5 s is still unexplained.
