@@ -489,7 +489,6 @@ func (c *Client) buildStack(server netip.AddrPort, now time.Time, plainOnly bool
 	if err != nil {
 		return nil, err
 	}
-	q.EnableCoDel(cfg.CoDel)
 	var qos *bond.AdaptiveQoS
 	if cfg.QoS != nil {
 		if qos, err = bond.NewAdaptiveQoS(*cfg.QoS); err != nil {

@@ -71,7 +71,7 @@ type fileConfig struct {
 	ExitLastResort     []string                     `json:"exit_last_resort"`
 	LANHostProxies     []lanHostProxy               `json:"lan_host_proxies"`
 	NATFullConeUDP     *bool                        `json:"nat_full_cone_udp"` // endpoint-independent UDP through the client NAT; default on, matching the exit
-	CoDel              bool                         `json:"codel"`
+	CoDel              bool                         `json:"codel"` // ignored: CoDel was removed; kept so existing configs load
 	Protection         string                       `json:"protection"` // ignored: every packet is always duplicated
 	ParityRowsMin      int                          `json:"parity_rows_min"`
 	ParityRowsMax      int                          `json:"parity_rows_max"`
@@ -630,7 +630,7 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 				}
 			}
 		}, Key: key, Session: session, Server: peer, Uplinks: specs, Available: available,
-		MTU: clientMTU, Discover: cfg.PathMTU, Failover: cfg.FailoverReplay, FlowPinning: cfg.FlowPinning, StripeAbove: cfg.StripeAbove, FastLaneAbove: cfg.FastLaneAbove, CoDel: cfg.CoDel, ParityRowsMin: cfg.ParityRowsMin, ParityRowsMax: cfg.ParityRowsMax,
+		MTU: clientMTU, Discover: cfg.PathMTU, Failover: cfg.FailoverReplay, FlowPinning: cfg.FlowPinning, StripeAbove: cfg.StripeAbove, FastLaneAbove: cfg.FastLaneAbove, ParityRowsMin: cfg.ParityRowsMin, ParityRowsMax: cfg.ParityRowsMax,
 		InitialMbps: max(cfg.InitialMbps, 1), MaxMbps: max(cfg.MaxMbps, 100), Deliver: routed.Deliver, Outer: outer, QoS: &qosSettings, LossTracking: cfg.LossTracking, LabMode: cfg.LabMode, CompactFrames: cfg.CompactFrames, DelayControl: cfg.DelayControl, StrictDuplication: cfg.StrictDuplication, EvidenceHold: cfg.EvidenceHold, PolicySeed: cfg.PolicySeed, HousekeepingInterval: time.Duration(cfg.HousekeepingMicros) * time.Microsecond, SendBatch: cfg.SendBatch, RepairFastDup: cfg.RepairFastDup, ShortStriped: cfg.ShortStriped}
 	c, err := client.New(clientCfg)
 	if err != nil {
