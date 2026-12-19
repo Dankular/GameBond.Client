@@ -68,42 +68,48 @@ type fileConfig struct {
 	StripeAbove            float64          `json:"stripe_above_mbps"`
 	FastLaneAbove          float64          `json:"fast_lane_above_mbps"`
 	// ExitLastResort lists exit addresses used only when no other exit is ready (for example an overloaded 1 vCPU box).
-	ExitLastResort []string                     `json:"exit_last_resort"`
-	LANHostProxies []lanHostProxy               `json:"lan_host_proxies"`
-	NATFullConeUDP *bool                        `json:"nat_full_cone_udp"` // endpoint-independent UDP through the client NAT; default on, matching the exit
-	CoDel          bool                         `json:"codel"`
-	Protection     string                       `json:"protection"` // ignored: every packet is always duplicated
-	ParityRowsMin  int                          `json:"parity_rows_min"`
-	ParityRowsMax  int                          `json:"parity_rows_max"`
-	LinkPolicies   map[string]linkpolicy.Policy `json:"link_policies"` // keyed by interface index, as in Python
-	GameUDPPorts   []uint16                     `json:"game_udp_ports"`
-	PriorityHosts  []string                     `json:"priority_hosts"` // devices (a console behind the L2 bridge) whose UDP is always game-priority and always duplicated
-	LossTracking   bool                         `json:"loss_tracking"`
-	LabMode        bool                         `json:"lab_mode"`
-	CompactFrames  bool                         `json:"compact_frames"`
-	DelayControl   bool                         `json:"delay_control"`
-	Dish           *dishConfig                  `json:"dish"`
-	PathMTU        bool                         `json:"path_mtu_discovery"`
-	InterfaceIndex []int                        `json:"interface_indices"` // pin uplink i to this adapter index
-	InterfaceIDs   []string                     `json:"interface_ids"`     // stable adapter identities across reconnects
-	InterfaceNames []string                     `json:"interface_names"`   // display name per line, by slot (status only)
-	GameplayGroups []int                        `json:"gameplay_groups"`   // groups gameplay traffic rides (empty = by role)
-	BulkGroups     []int                        `json:"bulk_groups"`       // groups bulk traffic stripes over (empty = by role)
-	ParityGroups   []int                        `json:"parity_groups"`     // groups parity rides (empty = bulk, then roles)
-	AdaptiveQoS    json.RawMessage              `json:"adaptive_qos"`
-	ClientTunnelIP string                       `json:"client_tunnel_ip"`
-	LANDevices     json.RawMessage              `json:"lan_devices"`
-	LocalExit      json.RawMessage              `json:"local_exit"`   // optional: listed bridged devices exit through one of this PC's own lines
-	L2Bridge       json.RawMessage              `json:"l2_bridge"`    // optional: bridge one adapter onto the exit network as Ethernet frames
-	VLANUplinks    json.RawMessage              `json:"vlan_uplinks"` // optional: one trunk cable carrying a WAN per VLAN (multi-WAN router)
-	Hotspot        json.RawMessage              `json:"hotspot"`
-	LocalNetworks  json.RawMessage              `json:"local_networks"`
-	StaticRoutes   json.RawMessage              `json:"static_routes"`
-	OuterTransport json.RawMessage              `json:"outer_transport"` // stream-carrier fallback; null/absent = UDP only
-	SLOProbe       bool                         `json:"slo_probe"`       // in-tunnel echo probe: measured loss and SLOs
-	SLOProbeMS     int                          `json:"slo_probe_ms"`    // probe interval, default 1000
-	SLOTarget      string                       `json:"slo_target"`      // tunnel address of the server, default 10.77.0.1
-	MetricsAddr    string                       `json:"metrics_addr"`    // loopback host:port for Prometheus, empty = off
+	ExitLastResort     []string                     `json:"exit_last_resort"`
+	LANHostProxies     []lanHostProxy               `json:"lan_host_proxies"`
+	NATFullConeUDP     *bool                        `json:"nat_full_cone_udp"` // endpoint-independent UDP through the client NAT; default on, matching the exit
+	CoDel              bool                         `json:"codel"`
+	Protection         string                       `json:"protection"` // ignored: every packet is always duplicated
+	ParityRowsMin      int                          `json:"parity_rows_min"`
+	ParityRowsMax      int                          `json:"parity_rows_max"`
+	LinkPolicies       map[string]linkpolicy.Policy `json:"link_policies"` // keyed by interface index, as in Python
+	GameUDPPorts       []uint16                     `json:"game_udp_ports"`
+	PriorityHosts      []string                     `json:"priority_hosts"` // devices (a console behind the L2 bridge) whose UDP is always game-priority and always duplicated
+	LossTracking       bool                         `json:"loss_tracking"`
+	LabMode            bool                         `json:"lab_mode"`
+	CompactFrames      bool                         `json:"compact_frames"`
+	StrictDuplication  bool                         `json:"strict_duplication"`  // every line carries every packet; no copy gating (needs two or more lines)
+	EvidenceHold       bool                         `json:"evidence_hold"`       // TCP waits behind a hole for its twin on the other line (needs strict_duplication)
+	PolicySeed         float64                      `json:"policy_seed"`         // start each line's budget at this fraction of its link policy rate (0 = off, 0.5 recommended)
+	HousekeepingMicros int                          `json:"housekeeping_micros"` // minimum microseconds between loop housekeeping passes (0 = every pass, 250 recommended on very fast lines)
+	SendBatch          bool                         `json:"send_batch"`          // Linux: one sendmmsg per uplink per loop pass
+	RepairFastDup      bool                         `json:"repair_fast_dup"`     // send repair requests and resends twice (unproven, see docs)
+	DelayControl       bool                         `json:"delay_control"`
+	Dish               *dishConfig                  `json:"dish"`
+	PathMTU            bool                         `json:"path_mtu_discovery"`
+	InterfaceIndex     []int                        `json:"interface_indices"` // pin uplink i to this adapter index
+	InterfaceIDs       []string                     `json:"interface_ids"`     // stable adapter identities across reconnects
+	InterfaceNames     []string                     `json:"interface_names"`   // display name per line, by slot (status only)
+	GameplayGroups     []int                        `json:"gameplay_groups"`   // groups gameplay traffic rides (empty = by role)
+	BulkGroups         []int                        `json:"bulk_groups"`       // groups bulk traffic stripes over (empty = by role)
+	ParityGroups       []int                        `json:"parity_groups"`     // groups parity rides (empty = bulk, then roles)
+	AdaptiveQoS        json.RawMessage              `json:"adaptive_qos"`
+	ClientTunnelIP     string                       `json:"client_tunnel_ip"`
+	LANDevices         json.RawMessage              `json:"lan_devices"`
+	LocalExit          json.RawMessage              `json:"local_exit"`   // optional: listed bridged devices exit through one of this PC's own lines
+	L2Bridge           json.RawMessage              `json:"l2_bridge"`    // optional: bridge one adapter onto the exit network as Ethernet frames
+	VLANUplinks        json.RawMessage              `json:"vlan_uplinks"` // optional: one trunk cable carrying a WAN per VLAN (multi-WAN router)
+	Hotspot            json.RawMessage              `json:"hotspot"`
+	LocalNetworks      json.RawMessage              `json:"local_networks"`
+	StaticRoutes       json.RawMessage              `json:"static_routes"`
+	OuterTransport     json.RawMessage              `json:"outer_transport"` // stream-carrier fallback; null/absent = UDP only
+	SLOProbe           bool                         `json:"slo_probe"`       // in-tunnel echo probe: measured loss and SLOs
+	SLOProbeMS         int                          `json:"slo_probe_ms"`    // probe interval, default 1000
+	SLOTarget          string                       `json:"slo_target"`      // tunnel address of the server, default 10.77.0.1
+	MetricsAddr        string                       `json:"metrics_addr"`    // loopback host:port for Prometheus, empty = off
 }
 
 func load(path string) (fileConfig, []uplink.Spec, netip.AddrPort, error) {
@@ -624,7 +630,7 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 			}
 		}, Key: key, Session: session, Server: peer, Uplinks: specs, Available: available,
 		MTU: clientMTU, Discover: cfg.PathMTU, Failover: cfg.FailoverReplay, FlowPinning: cfg.FlowPinning, StripeAbove: cfg.StripeAbove, FastLaneAbove: cfg.FastLaneAbove, CoDel: cfg.CoDel, ParityRowsMin: cfg.ParityRowsMin, ParityRowsMax: cfg.ParityRowsMax,
-		InitialMbps: max(cfg.InitialMbps, 1), MaxMbps: max(cfg.MaxMbps, 100), Deliver: routed.Deliver, Outer: outer, QoS: &qosSettings, LossTracking: cfg.LossTracking, LabMode: cfg.LabMode, CompactFrames: cfg.CompactFrames, DelayControl: cfg.DelayControl}
+		InitialMbps: max(cfg.InitialMbps, 1), MaxMbps: max(cfg.MaxMbps, 100), Deliver: routed.Deliver, Outer: outer, QoS: &qosSettings, LossTracking: cfg.LossTracking, LabMode: cfg.LabMode, CompactFrames: cfg.CompactFrames, DelayControl: cfg.DelayControl, StrictDuplication: cfg.StrictDuplication, EvidenceHold: cfg.EvidenceHold, PolicySeed: cfg.PolicySeed, HousekeepingInterval: time.Duration(cfg.HousekeepingMicros) * time.Microsecond, SendBatch: cfg.SendBatch, RepairFastDup: cfg.RepairFastDup}
 	c, err := client.New(clientCfg)
 	if err != nil {
 		return err
