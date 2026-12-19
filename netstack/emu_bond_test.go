@@ -628,7 +628,7 @@ func emuRun(t *testing.T, tc emuCase, download bool) {
 	}
 	c, err := client.New(client.Config{Key: key, Session: session, Server: en.front.LocalAddr().(*net.UDPAddr).AddrPort(),
 		Uplinks:  specs,
-		Policies: pols, MTU: 1280 + bond.Overhead + 24, InitialMbps: initial, MaxMbps: 100, StripeAbove: stripe, FastLaneAbove: lane, StrictDuplication: strict, EvidenceHold: evidence, PolicySeed: envFloat("GB_SEED", 0), Failover: failover,
+		Policies: pols, MTU: 1280 + bond.Overhead + 24, InitialMbps: initial, MaxMbps: 100, StripeAbove: stripe, FastLaneAbove: lane, StrictDuplication: strict, EvidenceHold: evidence, PolicySeed: envFloat("GB_SEED", 0), HousekeepingInterval: time.Duration(envFloat("GB_HOUSE_US", 0)) * time.Microsecond, Failover: failover,
 		Deliver: func(p []byte) {
 			nDeliver.Add(1)
 			if _, ack, data, ok := tcpKeys(p); ok && !data {

@@ -291,3 +291,11 @@ Core `go test ./...` passes; new unit test for two concurrent holes.
 MEASURED (rig, one 5 s run each, uneven 1% loss case, `GB_INITIAL=1`): 5.7 Mbit/s without the seed, 40.9 with 0.5. With `GB_INITIAL=60` (quick.sh default) the seed changes nothing structural.
 Core `go test ./...` passes; unit test `TestSeedFromPolicy`. UNVERIFIED: live policy accuracy (a policy far above the real line overshoots, ~200 queue drops in the agent's test) and the real client/server configs do not set it yet.
 Note: the rig VM was restarted before these runs; the uneven-loss upload read 40-47 Mbit/s here with the seed off as well, against 61.6 earlier, so absolute numbers are not comparable across the restart (cause not examined).
+
+## Housekeeping throttle (`client.Config.HousekeepingInterval`, off by default)
+
+The client loop ran carrier tick, receiver tick, failover tick and sender maintenance on every pass, including spin passes while a backlog drains. `HousekeepingInterval` (rig: `GB_HOUSE_US`)
+runs them at most once per interval; 0 keeps the old behaviour. Efficiency agent, MEASURED in the rig at the CPU ceiling (2 x 1000 Mbit/s duplicated): 331 vs 289 Mbit/s with 250 us (+14%, 3 reps).
+Same-box pass after wiring it into the real client (one run each, 0 vs 250 us): sym80_15ms 65.6 / 65.6, uneven 1% loss 56.5 / 61.1, sym80 12 s with line 1 killed at 5 s 67.8 / 68.0 (no TCP timeouts either way).
+Below the CPU ceiling it makes no measurable difference (single runs, noisy); the live gain is UNVERIFIED. The earlier 40-47 on the uneven loss case after the VM restart was not reproduced (56-61 here), so it was most likely warm-up noise (not examined).
+Not done: sendmmsg/GSO, repair-cache copy removal, eligible-path memo (agent measured no gain: 280 vs 286).
