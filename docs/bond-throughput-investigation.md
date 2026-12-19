@@ -263,3 +263,23 @@ The caught run held 63-68 Mbit/s to t=7 s, then at ~t=8 s: cwnd 736 -> 200, TCP 
 for the sequence): one hole was not repaired within the 104 ms hold timeout, was released by the deadline, and the repaired packet then arrived as a late packet. Why that one repair missed
 the deadline (request or resend lost, request rate limit with several concurrent holes, or jitter on the slow line) is NOT determined; the earlier agent timeline of 8 ordinary holes had the repair
 arriving at +79-83 ms against the 105-115 ms timeout, so the margin is ~25 ms. Next: log hole open / request / resend / arrival for every hole in a long run and find the outlier.
+
+## Round 3: three research agents, serialised through a run queue (`scratchpad/rigq`), and what was applied
+
+**Applied (Core `reorder.go`, concurrent hole detection):** repair agent traced every hole in 24 baseline 15 s uneven-loss runs (5 had a deadline flush, 1 an RTO). Normal
+double-lost holes: gone +34-37 ms, request received +55-62, arrival +80-87, hold timeout ~104 (margin ~20 ms). Outliers: 3 lost request/resend on the fast line, 2 a second
+hole judged "gone" late because `Missing`/`settled` only judged the first gap (source-read). Fix: `Missing` also asks for later gaps once every active line has passed them
+(`goneLimit`, scan throttled to 2 ms per flow). My re-run: 10 x 15 s, mean 62.0 Mbit/s, 0 timeouts, 1 run with a flush (baseline 5/24 with a flush); full quick suite uneven 1% loss 61.6.
+A second batch of 10 was cancelled to save CPU. Not applied: the agent's `RepairFastDup` (repair request and resend twice on the fast line; bandwidth cost unmeasured; 1/10 flush alone).
+Core `go test ./...` passes; new unit test for two concurrent holes.
+
+**Reported, not applied:**
+- *Download cap:* confirmed in the rig. With a mirror of the Server patch (poll when a release is <1 ms away and packets are queued) downloads reach 66-67 Mbit/s single line, 65.7-65.9 uneven
+  (mirror with 1 ms waits: 19-20). Real loop on real hardware and polling CPU cost unverified. Lossy download varied 43-64 with no TCP loss (cause not examined).
+- *Framing overhead is the whole gap to the no-bond control (measured):* 1200 B payload, 1252 B inner IP, 1365 B on the wire (61 Overhead + 24 striped header + 28 IP/UDP): ceiling 70.3 vs 76.7 Mbit/s without the bond;
+  measured 69.9-70.0 (one line), 69.0-69.6 (two). The earlier "1280 B frames" source-read was wrong. `compact_frames` (off by default): +1.4-1.7 Mbit/s (70.4-71.0), needs both ends. A 12-byte striped header would add ~0.6 (arithmetic).
+- *CPU ceiling (rig, shares 4 CPUs with gVisor and the shaper):* 2 x 1000 Mbit/s duplicated = 275-316 Mbit/s, client `Run` loop one goroutine 80-93% busy. Top costs: `sendto` per frame 13-25% of samples, `Sender.Bulk` 36-65% of Run,
+  repair-cache copy (`repair.go:133`) 10-16%, housekeeping every loop pass. A 250 us housekeeping throttle gave +14% at the ceiling (331 vs 289); untested with loss/kill. `sendmmsg`/GSO not prototyped (largest remaining item).
+- *Startup ramp:* after ~3 s the budget rate is not the limit; TCP is (initial 1 Mbit/s pacer queues the first burst, RTT reads 105 ms vs 32, CUBIC exits slow start at cwnd 27). Seeding each path at 0.5 x its policy rate
+  (`Budget.SeedFromPolicy`, re-seeded after the handshake rebuild at client_receiver.go ~127) reached 90% in 2-3 s with 0 retransmits and 0 queue drops on 80/80, 20/20 and uneven lines (default: not reached in ~10 s).
+  Depends on policy accuracy: policy 80 on a real 20 line repeats the overshoot (~200 drops). Possible bug, not investigated: under strict duplication a slow line's pacer caps the whole flow at that line's rate.
