@@ -203,3 +203,20 @@ Line activity expires after 250 ms, which is what releases the hold.
 
 **Still open:** uneven-line loss at 29-38 vs target 40 (single runs, noisy; remaining recoveries are double losses repaired too late
 or not at all); killed-line dip itself; scaled jitter; non-strict (single-copy) mode; real-line FIFO assumption; non-gVisor TCP; downloads (1 ms floor).
+
+## Server wait floor patch, and the line-kill dip investigation (not solved)
+
+**Server loop (GameBond.Server `edge/runtime_linux.go`, committed):** when packets are queued and the next paced release is under 1 ms away,
+`EpollWait` is called with 0 instead of the ceil-to-1-ms wait (same idea as the client's `spinWindow`). Compiles against local Core
+(`go build`, `go vet`). NOT verified end to end: the rig mirrors the loop rather than running it, so the only evidence is the earlier rig result
+(polling instead of the 1 ms wait: downloads started at 47-64 Mbit/s instead of ~19). Needs a run on real hardware; CPU cost while spinning is unmeasured.
+
+**Line killed at 6 s (uneven lines, no random loss; rig knobs `GB_KILL=line:sec`, `GB_KILL_DIR=up|down`, `GB_FAILOVER=1`, `GB_TRACE=paths`):**
+throughput falls 70 -> ~25, ~35, ~45, ~40, then recovers to ~64-70 at ~5 s after the kill; 0 TCP retransmits/timeouts. Measured, same dip in all of:
+failover replay off/on, evidence hold off/on, strict duplication on. Ruled out: (1) the strict-duplication gate waiting on the quiet line
+(changed `copyGate` to ignore at-risk lines: dip identical, change reverted); (2) failover replay being off in the rig; (3) the evidence hold.
+Observed: the client queue is nearly empty during the dip, the app sender is window-limited (cwnd ~700-1000, TCP RTT 79 -> 107-128 ms),
+so the loss of rate is RTT inflation, not the bond queue. Killing only the client->server direction leaves it at 30-40 Mbit/s until the end of
+the 12 s run (no recovery); killing only server->client recovers at ~5 s. At the kill the server flags the dead line `suspect` immediately,
+while the client's snapshot shows it `ready=true suspect=false` until `ready=false` ~5 s later (measured; why is not traced).
+Cause of the RTT inflation: UNKNOWN. Next: instrument per-packet latency at the client receive and server inject points across the kill.

@@ -426,6 +426,8 @@ func emuRun(t *testing.T, tc emuCase, download bool) {
 	opts.StrictDuplication = strict
 	evidence := os.Getenv("GB_EVIDENCE") != ""
 	opts.EvidenceHold = evidence
+	failover := os.Getenv("GB_FAILOVER") != ""
+	opts.FailoverReplay = failover
 	engine, err := bond.NewSession(key, session, opts)
 	if err != nil {
 		t.Fatal(err)
@@ -522,7 +524,15 @@ func emuRun(t *testing.T, tc emuCase, download bool) {
 		var line int
 		var at float64
 		if _, err := fmt.Sscanf(k, "%d:%f", &line, &at); err == nil && line < len(en.up) {
-			time.AfterFunc(time.Duration(at*float64(time.Second)), func() { en.up[line].dead.Store(true); en.down[line].dead.Store(true) })
+			dir := os.Getenv("GB_KILL_DIR") // "up" or "down" kills one direction only (default both)
+			time.AfterFunc(time.Duration(at*float64(time.Second)), func() {
+				if dir != "down" {
+					en.up[line].dead.Store(true)
+				}
+				if dir != "up" {
+					en.down[line].dead.Store(true)
+				}
+			})
 		}
 	}
 	defer en.close()
@@ -537,7 +547,7 @@ func emuRun(t *testing.T, tc emuCase, download bool) {
 	}
 	c, err := client.New(client.Config{Key: key, Session: session, Server: en.front.LocalAddr().(*net.UDPAddr).AddrPort(),
 		Uplinks:  specs,
-		Policies: pols, MTU: 1280 + bond.Overhead + 24, InitialMbps: initial, MaxMbps: 100, StripeAbove: stripe, FastLaneAbove: lane, StrictDuplication: strict, EvidenceHold: evidence,
+		Policies: pols, MTU: 1280 + bond.Overhead + 24, InitialMbps: initial, MaxMbps: 100, StripeAbove: stripe, FastLaneAbove: lane, StrictDuplication: strict, EvidenceHold: evidence, Failover: failover,
 		Deliver: func(p []byte) { nDeliver.Add(1); appDev.Write([][]byte{append([]byte(nil), p...)}, 0) }})
 	if err != nil {
 		t.Fatal(err)
@@ -626,6 +636,23 @@ func emuRun(t *testing.T, tc emuCase, download bool) {
 			a, b, c2, d := nAppTx.Load(), nInject.Load(), nExitTx.Load(), nDeliver.Load()
 			fmt.Printf("      t=%2ds %6.1f Mbit/s  pkts/s: appTx=%d serverInject=%d exitTx=%d clientDeliver=%d | sender: %s\n", i+1, rates[len(rates)-1], a-hop[0], b-hop[1], c2-hop[2], d-hop[3], tcpInfo(sender))
 			hop = [4]int64{a, b, c2, d}
+			if os.Getenv("GB_TRACE") == "paths" {
+				sn := c.Snapshot()
+				line := fmt.Sprintf("         client queued=%d", sn.Queue.QueuedPackets)
+				for pi, p := range sn.Paths {
+					line += fmt.Sprintf(" | p%d ready=%v suspect=%v rtt=%.0fms rate=%v window=%v inflight=%v", pi, p.Ready, p.Suspect, p.RTTMilliseconds, p.Budget["rate_mbps"], p.Budget["window_bytes"], p.Budget["inflight_bytes"])
+				}
+				fmt.Println(line)
+				emu.Lock()
+				sp := engine.Sender.Paths(time.Now())
+				tq := engine.Transmit.Stats()
+				emu.Unlock()
+				sl := fmt.Sprintf("         server queued=%d", tq.QueuedPackets)
+				for pi, p := range sp {
+					sl += fmt.Sprintf(" | s%d ready=%v suspect=%v rtt=%.0fms inflight=%v window=%v", pi, p.Ready, p.Suspect, p.RTTMilliseconds, p.Budget["inflight_bytes"], p.Budget["window_bytes"])
+				}
+				fmt.Println(sl)
+			}
 		}
 	}
 	total := float64(got.Load()) * 8 / 1e6 / float64(secs)
