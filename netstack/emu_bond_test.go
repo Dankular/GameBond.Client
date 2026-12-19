@@ -303,6 +303,77 @@ var emuCases = []emuCase{
 }
 
 // tcpInfo reads the congestion state of a gVisor TCP connection (gonet keeps the endpoint private).
+// hopLat measures how long TCP segments take between two points of the rig, keyed by sequence (data) or ack number.
+type hopLat struct {
+	mu        sync.Mutex
+	at        map[uint32]time.Time
+	n         int
+	sum, max  time.Duration
+	reordered int
+	lastKey   uint32
+}
+
+func newHopLat() *hopLat { return &hopLat{at: map[uint32]time.Time{}} }
+
+func (h *hopLat) start(k uint32, now time.Time) {
+	h.mu.Lock()
+	if _, ok := h.at[k]; !ok {
+		h.at[k] = now
+	}
+	if len(h.at) > 200000 {
+		h.at = map[uint32]time.Time{}
+	}
+	h.mu.Unlock()
+}
+
+func (h *hopLat) end(k uint32, now time.Time) {
+	h.mu.Lock()
+	if t, ok := h.at[k]; ok {
+		d := now.Sub(t)
+		h.n++
+		h.sum += d
+		if d > h.max {
+			h.max = d
+		}
+		delete(h.at, k)
+	}
+	if int32(k-h.lastKey) < 0 {
+		h.reordered++
+	} else {
+		h.lastKey = k
+	}
+	h.mu.Unlock()
+}
+
+// take returns and resets the window: n, mean, max (ms) and packets that arrived behind a higher key.
+func (h *hopLat) take() (int, float64, float64, int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	mean := 0.
+	if h.n > 0 {
+		mean = float64(h.sum) / float64(h.n) / 1e6
+	}
+	n, mx, ro := h.n, float64(h.max)/1e6, h.reordered
+	h.n, h.sum, h.max, h.reordered = 0, 0, 0, 0
+	return n, mean, mx, ro
+}
+
+// tcpKeys returns the sequence number of a data segment, or the ack number of a pure ACK.
+func tcpKeys(p []byte) (seq uint32, ack uint32, data bool, ok bool) {
+	if len(p) < 40 || p[0]>>4 != 4 || p[9] != 6 {
+		return
+	}
+	ihl := int(p[0]&15) * 4
+	if len(p) < ihl+20 {
+		return
+	}
+	doff := int(p[ihl+12]>>4) * 4
+	total := int(p[2])<<8 | int(p[3])
+	seq = uint32(p[ihl+4])<<24 | uint32(p[ihl+5])<<16 | uint32(p[ihl+6])<<8 | uint32(p[ihl+7])
+	ack = uint32(p[ihl+8])<<24 | uint32(p[ihl+9])<<16 | uint32(p[ihl+10])<<8 | uint32(p[ihl+11])
+	return seq, ack, total-ihl-doff > 0, true
+}
+
 func tcpInfo(c net.Conn) string {
 	f := reflect.ValueOf(c).Elem().FieldByName("ep")
 	if !f.IsValid() {
@@ -373,6 +444,7 @@ func TestEmuBond(t *testing.T) {
 }
 
 func emuRun(t *testing.T, tc emuCase, download bool) {
+	dataLat, ackLat := newHopLat(), newHopLat() // app->exit data, exit->app ACKs (upload test)
 	var nAppTx, nInject, nExitTx, nDeliver atomic.Int64 // packets at each hop, per direction of the test
 	secs := int(envFloat("GB_SECS", 10))
 	lane := envFloat("GB_FASTLANE", 0)
@@ -441,7 +513,12 @@ func emuRun(t *testing.T, tc emuCase, download bool) {
 	defer sock.Close()
 	var emu sync.Mutex
 	write := func(d bond.Datagram) error { _, err := sock.WriteToUDPAddrPort(d.Frame, d.Endpoint); return err }
-	inject := func(p []byte) error { nInject.Add(1); _, err := exitDev.Write([][]byte{p}, 0); return err }
+	inject := func(p []byte) error {
+		nInject.Add(1)
+		if seq, _, data, ok := tcpKeys(p); ok && data {
+			dataLat.end(seq, time.Now())
+		}
+		_, err := exitDev.Write([][]byte{p}, 0); return err }
 	stop := make(chan struct{})
 	defer close(stop)
 	wake := make(chan struct{}, 1)
@@ -510,6 +587,9 @@ func emuRun(t *testing.T, tc emuCase, download bool) {
 			}
 			if k == 1 {
 				nExitTx.Add(1)
+				if _, ack, data, ok := tcpKeys(buf[:sizes[0]]); ok && !data {
+					ackLat.start(ack, time.Now())
+				}
 				emu.Lock()
 				engine.TUN(append([]byte(nil), buf[:sizes[0]]...), time.Now())
 				emu.Unlock()
@@ -548,7 +628,12 @@ func emuRun(t *testing.T, tc emuCase, download bool) {
 	c, err := client.New(client.Config{Key: key, Session: session, Server: en.front.LocalAddr().(*net.UDPAddr).AddrPort(),
 		Uplinks:  specs,
 		Policies: pols, MTU: 1280 + bond.Overhead + 24, InitialMbps: initial, MaxMbps: 100, StripeAbove: stripe, FastLaneAbove: lane, StrictDuplication: strict, EvidenceHold: evidence, Failover: failover,
-		Deliver: func(p []byte) { nDeliver.Add(1); appDev.Write([][]byte{append([]byte(nil), p...)}, 0) }})
+		Deliver: func(p []byte) {
+			nDeliver.Add(1)
+			if _, ack, data, ok := tcpKeys(p); ok && !data {
+				ackLat.end(ack, time.Now())
+			}
+			 appDev.Write([][]byte{append([]byte(nil), p...)}, 0) }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -564,6 +649,9 @@ func emuRun(t *testing.T, tc emuCase, download bool) {
 			}
 			if k == 1 {
 				nAppTx.Add(1)
+				if seq, _, data, ok := tcpKeys(buf[:sizes[0]]); ok && data {
+					dataLat.start(seq, time.Now())
+				}
 				for !c.Send(append([]byte(nil), buf[:sizes[0]]...), "emu-tcp", 5*time.Second) {
 					time.Sleep(200 * time.Microsecond)
 				}
@@ -636,6 +724,9 @@ func emuRun(t *testing.T, tc emuCase, download bool) {
 			a, b, c2, d := nAppTx.Load(), nInject.Load(), nExitTx.Load(), nDeliver.Load()
 			fmt.Printf("      t=%2ds %6.1f Mbit/s  pkts/s: appTx=%d serverInject=%d exitTx=%d clientDeliver=%d | sender: %s\n", i+1, rates[len(rates)-1], a-hop[0], b-hop[1], c2-hop[2], d-hop[3], tcpInfo(sender))
 			hop = [4]int64{a, b, c2, d}
+			dn, dm, dx, dr := dataLat.take()
+			an, am, ax, ar := ackLat.take()
+			fmt.Printf("         latency: data app->exit n=%d mean=%.1fms max=%.1fms behind=%d | ack exit->app n=%d mean=%.1fms max=%.1fms behind=%d\n", dn, dm, dx, dr, an, am, ax, ar)
 			if os.Getenv("GB_TRACE") == "paths" {
 				sn := c.Snapshot()
 				line := fmt.Sprintf("         client queued=%d", sn.Queue.QueuedPackets)
