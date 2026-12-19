@@ -419,6 +419,8 @@ func emuRun(t *testing.T, tc emuCase, download bool) {
 	opts.FastLaneAbove, opts.StripeAbove = lane, stripe
 	strict := os.Getenv("GB_STRICT") != ""
 	opts.StrictDuplication = strict
+	evidence := os.Getenv("GB_EVIDENCE") != ""
+	opts.EvidenceHold = evidence
 	engine, err := bond.NewSession(key, session, opts)
 	if err != nil {
 		t.Fatal(err)
@@ -523,7 +525,7 @@ func emuRun(t *testing.T, tc emuCase, download bool) {
 	}
 	c, err := client.New(client.Config{Key: key, Session: session, Server: en.front.LocalAddr().(*net.UDPAddr).AddrPort(),
 		Uplinks:  specs,
-		Policies: pols, MTU: 1280 + bond.Overhead + 24, InitialMbps: initial, MaxMbps: 100, StripeAbove: stripe, FastLaneAbove: lane, StrictDuplication: strict,
+		Policies: pols, MTU: 1280 + bond.Overhead + 24, InitialMbps: initial, MaxMbps: 100, StripeAbove: stripe, FastLaneAbove: lane, StrictDuplication: strict, EvidenceHold: evidence,
 		Deliver: func(p []byte) { nDeliver.Add(1); appDev.Write([][]byte{append([]byte(nil), p...)}, 0) }})
 	if err != nil {
 		t.Fatal(err)
@@ -641,8 +643,7 @@ func emuRun(t *testing.T, tc emuCase, download bool) {
 	}
 	fmt.Printf("    client reorder: timeout=%.1fms udp=%.1fms delivered=%d late=%d skipped=%d deadlineFlushes=%d dups=%d\n", snap.Reorder.TimeoutMS, snap.Reorder.UDPTimeoutMS, snap.Reorder.Delivered, snap.Reorder.Late, snap.Reorder.Skipped, snap.Reorder.DeadlineFlushes, snap.Reorder.Duplicates)
 	fmt.Printf("    server reorder: timeout=%.1fms udp=%.1fms delivered=%d late=%d skipped=%d lost=%d deadlineFlushes=%d dups=%d | recv dataReordered=%d over5ms=%d over20ms=%d max=%.1fms\n", srvReorder.TimeoutMS, srvReorder.UDPTimeoutMS, srvReorder.Delivered, srvReorder.Late, srvReorder.Skipped, srvReorder.Lost, srvReorder.DeadlineFlushes, srvReorder.Duplicates, srvRecv.DataReordered, srvRecv.DataReorderedOver5ms, srvRecv.DataReorderedOver20ms, srvRecv.DataReorderMaxMS)
-	fmt.Printf("    auto hold now=%.1fms\n", float64(bond.DebugLastHoldMS.Load())/1000)
-	fmt.Printf("    late distance (numbers behind cursor) 1:%d 2:%d 3:%d 4-7:%d 8-15:%d 16-63:%d 64+:%d\n", bond.DebugLateDistSnapshot()[1], bond.DebugLateDistSnapshot()[2], bond.DebugLateDistSnapshot()[3], bond.DebugLateDistSnapshot()[4], bond.DebugLateDistSnapshot()[5], bond.DebugLateDistSnapshot()[6], bond.DebugLateDistSnapshot()[7])
+	fmt.Printf("    late distance (numbers behind cursor) 1:%d 2:%d 3:%d 4-7:%d 8-15:%d 16-63:%d 64+:%d\n", bond.LateDistSnapshot()[1], bond.LateDistSnapshot()[2], bond.LateDistSnapshot()[3], bond.LateDistSnapshot()[4], bond.LateDistSnapshot()[5], bond.LateDistSnapshot()[6], bond.LateDistSnapshot()[7])
 	fmt.Printf("    server sender: payload=%d copies=%d lanePackets=%d laneSwitches=%d laneFull=%d bulkDup=%d striped=%d parity=%d sackLost=%d resent=%d expired(queue)=see below\n", srvSend.PayloadPackets, srvSend.Copies, srvSend.LanePackets, srvSend.LaneSwitches, srvSend.LaneFull, srvSend.BulkDuplicates, srvSend.StripedPackets, srvSend.ParitySent, srvSend.SackLost, srvSend.SackResent)
 	fmt.Printf("    client sender: payload=%d copies=%d lanePackets=%d laneSwitches=%d laneFull=%d bulkDup=%d striped=%d parity=%d sackLost=%d resent=%d\n", snap.Sender.PayloadPackets, snap.Sender.Copies, snap.Sender.LanePackets, snap.Sender.LaneSwitches, snap.Sender.LaneFull, snap.Sender.BulkDuplicates, snap.Sender.StripedPackets, snap.Sender.ParitySent, snap.Sender.SackLost, snap.Sender.SackResent)
 	en.skewReport()

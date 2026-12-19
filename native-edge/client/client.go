@@ -48,6 +48,9 @@ type Config struct {
 	FastLaneAbove float64
 	// StrictDuplication holds a duplicated bulk packet until its second copy fits on another line (see bond.Sender.SetStrictDuplication). Off by default.
 	StrictDuplication bool
+	// EvidenceHold makes TCP wait behind a hole for its twin on the other line and release it once every active line has
+	// delivered past it (see bond.Reorder.PushVia). Off by default.
+	EvidenceHold bool
 	CoDel       bool // per-flow CoDel with ECN marking on the bulk queue
 	// ECN enables RFC 6040 outer-header ECN on raw UDP uplinks. Support is
 	// advertised in the existing version exchange; legacy exits receive no ECT.

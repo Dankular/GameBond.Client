@@ -157,3 +157,29 @@ is untouched; only packets behind a hole (~1%) wait.
 Also open: the hold delays every packet behind a hole by up to the twin's lag (fine at 12 ms, costly at 65 ms for games);
 needs a per-line-count / UDP-excluded design and a production flag before it replaces the temporary knob.
 `quick.sh` prints a late-distance line after each case.
+
+## Evidence-based TCP hold implemented (`EvidenceHold`, default off) — supersedes the `GB_TCPHOLD_MS` knob
+
+Design and reasoning: `docs/adaptive-resequencing.md`. Code: `Core/bond/reorder.go` (`PushVia`, `lineMark`, `settled`, `goneAt`),
+`receiver.go` (`SetEvidenceHold`), `SessionOptions.EvidenceHold`, client `Config.EvidenceHold`; rig knob `GB_EVIDENCE=1`
+(`quick.sh` passes it through). Temporary env knobs removed.
+
+**How it works (source-read, plus the measurements below):** the receiver records, per flow and per line, the highest number seen.
+Per-path frame sequence numbers exist and lines deliver in send order (rig lines are FIFO; real lines are assumed so, unverified). For a TCP flow on 2+
+active lines, a packet ahead of a hole is held instead of delivered. The hole is filled by the twin when it arrives. If every active
+line has already delivered `evidenceSlack` (8) numbers past the missing one, it cannot arrive on its own: the repair is requested
+from the sender's cache at once (`Missing` bypasses its delay) and the flow waits for it, bounded by the existing adaptive timeout.
+No fixed hold time; double-lost packets are repaired in order instead of surfacing to TCP as loss.
+
+**Measured (rig, strict duplication, initial 60 Mbit/s):**
+| case (upload) | before | evidence hold |
+|---|---|---|
+| similar lines 80/15 ms, 1% loss/line, 5 s suite | 26-43 (decays) | 62.3 (8 s run: 64.4, late=0, spurious=0) |
+| uneven 20/45 ms, 1% loss/line, 5 s suite | 2-3 | 37.1 (20 s run: 33.0 mean, late=0, spurious=0, 0 timeouts) |
+| clean single / similar / uneven | 65 / 66 / 65 | 65.3 / 66.0 / 65.0 (unchanged) |
+Core `go test ./...` passes; two unit tests in `reorder_evidence_test.go`.
+
+**Not done / unverified:** the uneven loss case is below the 40 Mbit/s target (33-37; 20 s run shows 277 TCP retransmits across only 6 recoveries,
+cause not examined); mean of single runs, noisy; behaviour with a line killed mid-run, with scaled jitter, and when only one copy is sent
+(non-strict mode) is not tested; real lines being FIFO and the effect on non-gVisor TCP stacks are unverified; download direction
+still limited by the server 1 ms wait floor (not evidence-hold related, not re-tested with the hold on the client side).
