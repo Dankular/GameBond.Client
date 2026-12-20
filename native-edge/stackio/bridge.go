@@ -41,13 +41,13 @@ type Bridge struct {
 	Outbound, Injected, Dropped, Malformed atomic.Uint64
 }
 
-// Deliver is the client's Deliver callback: it never blocks beyond one write.
+// Deliver is the client's Deliver callback: it never blocks: frames go through a bounded queue and are dropped when the stack is not reading.
 func (b *Bridge) Deliver(packet []byte) {
 	if len(packet) == 0 || len(packet) > MaxPacket {
 		b.Malformed.Add(1)
 		return
 	}
-	if b.Out.Write(KindPacket, packet) == nil {
+	if b.Out.TryWrite(KindPacket, packet) {
 		b.Injected.Add(1)
 	} else {
 		b.Dropped.Add(1)

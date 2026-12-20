@@ -57,6 +57,42 @@ type Writer struct {
 	// Timing of the writes, to tell a busy lock (other writers) from a slow pipe (the
 	// reader is not draining): worst case in nanoseconds and counts over 10 ms.
 	lockMax, writeMax, lockOver10, writeOver10, writes atomic.Int64
+
+	// Queue for TryWrite: one goroutine drains it, so a pipe that stops being read
+	// stalls only that goroutine and the queue overflows into Dropped.
+	qOnce   sync.Once
+	q       chan []byte
+	Dropped atomic.Int64
+}
+
+const tryQueue = 2048
+
+// TryWrite queues one frame and returns at once. It reports false and counts a drop
+// when the queue is full (the reader is not draining the pipe). The delivery path
+// uses it so a stuck pipe can never block the client.
+func (w *Writer) TryWrite(kind byte, payload []byte) bool {
+	if len(payload) == 0 || len(payload) > MaxFrame || (kind == KindPacket && len(payload) > MaxPacket) {
+		return false
+	}
+	w.qOnce.Do(func() {
+		w.q = make(chan []byte, tryQueue)
+		go func() {
+			for b := range w.q {
+				w.writeRaw(b)
+			}
+		}()
+	})
+	buf := make([]byte, 3+len(payload))
+	buf[0] = kind
+	binary.BigEndian.PutUint16(buf[1:], uint16(len(payload)))
+	copy(buf[3:], payload)
+	select {
+	case w.q <- buf:
+		return true
+	default:
+		w.Dropped.Add(1)
+		return false
+	}
 }
 
 func NewWriter(w io.Writer) *Writer { return &Writer{w: w} }
@@ -69,6 +105,10 @@ func (w *Writer) Write(kind byte, payload []byte) error {
 	buf[0] = kind
 	binary.BigEndian.PutUint16(buf[1:], uint16(len(payload)))
 	copy(buf[3:], payload)
+	return w.writeRaw(buf)
+}
+
+func (w *Writer) writeRaw(buf []byte) error {
 	t0 := time.Now()
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -97,6 +137,6 @@ func noteMax(max, over10 *atomic.Int64, d time.Duration) {
 // the pipe write itself took.
 func (w *Writer) Timing() map[string]any {
 	ms := func(v int64) float64 { return float64(v) / 1e6 }
-	return map[string]any{"writes": w.writes.Load(), "lock_wait_max_ms": ms(w.lockMax.Load()), "lock_wait_over_10ms": w.lockOver10.Load(),
+	return map[string]any{"writes": w.writes.Load(), "dropped_queue_full": w.Dropped.Load(), "lock_wait_max_ms": ms(w.lockMax.Load()), "lock_wait_over_10ms": w.lockOver10.Load(),
 		"pipe_write_max_ms": ms(w.writeMax.Load()), "pipe_write_over_10ms": w.writeOver10.Load()}
 }

@@ -3,6 +3,7 @@ package stackio
 import (
 	"bytes"
 	"testing"
+	"time"
 )
 
 func TestRoundTripAndRejections(t *testing.T) {
@@ -35,5 +36,30 @@ func TestRoundTripAndRejections(t *testing.T) {
 		if _, err := Read(bytes.NewReader(bad)); err == nil {
 			t.Fatalf("accepted %x", bad)
 		}
+	}
+}
+
+type stuckWriter struct{ block chan struct{} }
+
+func (s stuckWriter) Write(p []byte) (int, error) { <-s.block; return len(p), nil }
+
+func TestTryWriteNeverBlocksOnStuckPipe(t *testing.T) {
+	sw := stuckWriter{block: make(chan struct{})}
+	defer close(sw.block)
+	w := NewWriter(sw)
+	done := make(chan struct{})
+	go func() {
+		for i := 0; i < 10000; i++ {
+			w.TryWrite(KindPacket, []byte{1, 2, 3})
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("TryWrite blocked on a stuck pipe")
+	}
+	if w.Dropped.Load() == 0 {
+		t.Fatal("expected drops once the queue filled")
 	}
 }
