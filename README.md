@@ -11,8 +11,9 @@ Stripes bulk traffic across IPv4 uplinks and duplicates selected traffic for res
 - Dashboard and tray controls for connection health and app traffic.
 - Connected devices: a console on a spare (USB) adapter gets its own bond address ([setup](docs/lan-devices.md)).
 - Loss resilience: reorder buffer, TCP repair, parity FEC, adaptive duplication and loss steering.
-- Fast failover: BFD path detection (500 ms), fast reroute, ECMP-style flow pinning.
-- Queueing: per-flow fair queue with CoDel and ECN marking, DSCP classes.
+- Fast failover: BFD path detection (150 ms), fast reroute, ECMP-style flow pinning.
+- Queueing: per-flow fair queue and DSCP classes (CoDel was removed on 2026-12-19, see the changelog).
+- Hang watchdog: a blocked engine loop or a stuck packet delivery dumps every goroutine to `.runtime/hang-<time>.txt` and restarts the client.
 
 The full list with config flags is in [FEATURES.md](FEATURES.md).
 
@@ -31,8 +32,8 @@ go -C netstack build -o ../build/gamebond-netstack.exe .
 ```
 
 Configure `configs/local-client.json` from [the example](configs/client.example.json).
-Optional transport flags (`failover_replay`, `flow_pinning`, `codel`, `loss_tracking`, `delay_control`, `lab_mode`)
-are described in [FEATURES.md](FEATURES.md); set the same ones on the server.
+Optional transport flags (`failover_replay`, `flow_pinning`, `loss_tracking`, `delay_control`, `lab_mode`)
+are described in [FEATURES.md](FEATURES.md); set the same ones on the server. The old `codel` key is still accepted and ignored.
 Choose **Connect** in the widget. Closing the window hides it in the tray;
 **Quit (stop tunnel)** exits. `build\gamebond-desktopctl.exe status|ensure|connect|stop -root .`
 controls the supervisor from a shell. Rebuild `desktopctl` and the widget whenever
@@ -184,6 +185,13 @@ Newest first. The client has no version tags: it reports the git commit it was b
 with every change that alters behaviour and give it the commit once it is committed. Changes to the shared bonded
 transport are in the [GameBond.Core](https://github.com/Dankular/GameBond.Core) changelog and the server's are in
 [GameBond.Server](https://github.com/Dankular/GameBond.Server); this one records what the client picks up from them.
+
+### 2026-12-19, throughput, CoDel and a four-minute wedge (client `f1f873c`, `df0baab`, `ca4d260`)
+
+- **CoDel removed from the client** (`f1f873c`). It counted the time the pacer deliberately held a packet as queue delay and dropped it, about 0.4% of a download, which capped every TCP flow near 4 to 5 Mbit/s. The `codel` config key is still read and ignored so old configs load.
+- **The hang watchdog also covers packet delivery** (`ca4d260`). At 21:38 on 2026-12-19 the client stopped delivering inbound packets for about four minutes while its engine loop kept answering BFD and refreshing the status file, so the old watchdog (which only watched the loop) never fired. One goroutine hands every inbound packet to the LAN and the stack; a `Deliver` call that does not return now counts as a stalled heartbeat. After 6 s the client writes `.runtime/hang-<time>.txt` (all goroutine stacks) and restarts itself. The blocked call itself is **not yet identified**: the wedged process was restarted before a dump existed, so the first dump will name it.
+- **Pins Core `b07db1e`** (`df0baab`): bulk redundancy copies stay off a line with a deep standing queue, plus counters for why the sender declined to send. The later Core fixes (pinned-flow spill, bloat test without RTT variance, small-copy exemption, pacer burst credit, deeper exit queue) act on the exit, which sends your downloads; the client picks them up at its next Core pin bump.
+- Known: `TestPacedThroughputIsNotCappedByTimerGranularity` measures 66 to 73 Mbit/s against a floor of 80 on the Windows build machine and fails there identically on the previous pin. It is environment-dependent; the release build skips it.
 
 ### Layer 2 over the bond, first version (Core v0.1.33 and v0.1.34, Server e8a12b7 and bea4d35, client 1d9559f)
 
