@@ -9,3 +9,5 @@ import (
 )
 
 func startDriverHealth(ctx context.Context, c *client.Client, adapterIDs []string) {}
+
+func startAdapterEvents(ctx context.Context, c *client.Client) {}

@@ -357,6 +357,11 @@ func (c *Client) NoteComponentError(source, note string) {
 	c.receiver().NoteComponentError(source, note)
 }
 
+// NoteAdapterEvent journals something the operating system logged about an adapter.
+func (c *Client) NoteAdapterEvent(source, note string) {
+	c.receiver().NoteAdapterEvent(source, note)
+}
+
 // CloseOutageLog flushes and stops the durable outage log.
 func (c *Client) CloseOutageLog() {
 	c.mu.Lock()

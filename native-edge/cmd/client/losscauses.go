@@ -1,6 +1,11 @@
 package main
 
-import "gamebond.local/nativeedge/client"
+import (
+	"strconv"
+
+	"github.com/Dankular/GameBond.Core/bond"
+	"gamebond.local/nativeedge/client"
+)
 
 // lossCauses sorts every way a packet can fail to reach the far end into what we
 // can act on. "upload" is what this side sent and the peer's selective acknowledgement
@@ -23,8 +28,8 @@ func lossCauses(s client.Snapshot) map[string]any {
 	return map[string]any{
 		"upload": map[string]any{
 			"frames_lost_on_wire": s.Sender.SackLost, "resent_at_once": s.Sender.SackResent,
-			"rescued_by_other_copy": heldNet(s.Sender.SackHeld, s.Sender.SackResent), "lost_on_both_links": s.Sender.SackResent, "unrecoverable_no_cache": s.Sender.SackUnrecoverable,
-			"unrecoverable_not_repairable": s.Sender.SackNotRepairable, "unrecoverable_expired": s.Sender.SackExpired, "unrecoverable_attempts_used": s.Sender.SackExhausted, "replays_skipped_copy_exists": s.Sender.ReplaySkipped, "recovery_peak_frames_per_10ms": s.Sender.RecoveryPeak10ms, "recovery_escapes": s.Sender.RecoveryEscapes, "lost_on_downed_link": s.Sender.DeadPathLost,
+			"rescued_by_other_copy": heldNet(s.Sender.SackHeld, s.Sender.SackResent), "lost_on_both_links": s.Sender.SackResent, "unrecoverable": s.Sender.SackUnrecoverable,
+			"unrecoverable_not_repairable": s.Sender.SackNotRepairable, "unrecoverable_expired": s.Sender.SackExpired, "unrecoverable_attempts_used": s.Sender.SackExhausted, "repairs_not_charged_while_all_lines_down": s.Sender.RepairAttemptsRefunded, "replays_skipped_copy_exists": s.Sender.ReplaySkipped, "recovery_peak_frames_per_10ms": s.Sender.RecoveryPeak10ms, "recovery_escapes": s.Sender.RecoveryEscapes, "lost_on_downed_link": s.Sender.DeadPathLost,
 			"repair_copies_sent": s.Sender.RepairCopies,
 			// The server asked this client to resend an upload packet and it could not: why.
 			"repairs_refused": s.Sender.RepairUnavailableSent, "refused_not_cached": s.Sender.RepairNANotCached,
@@ -32,10 +37,11 @@ func lossCauses(s client.Snapshot) map[string]any {
 		},
 		"download": map[string]any{
 			"holes_given_up": s.Reorder.Skipped, "never_arrived": s.Reorder.Lost,
-			"never_arrived_tcp": s.Reorder.LostTCP, "never_arrived_udp": s.Reorder.LostUDP,
+			"never_arrived_tcp": s.Reorder.LostTCP, "never_arrived_udp": s.Reorder.LostUDP, "never_arrived_other": s.Reorder.LostOther,
 			"arrived_after_deadline": s.Reorder.Late, "rebuilt_from_parity": s.Receiver.FECRecovered,
 			"repairs_asked": s.Sender.RepairRequests, "repairs_exhausted": s.Sender.RepairExhausted,
 		},
+		"refused": refusedDatagrams(s),
 		"local": map[string]any{
 			"delivery_queue_full": s.Loop.DeliverDropped, "socket_send_errors": s.Sender.SocketErrors,
 			"queue_expired": s.Queue.Expired, "queue_rejected": s.Queue.Rejected, "wire_limited": s.Sender.WireLimited,
@@ -43,4 +49,32 @@ func lossCauses(s client.Snapshot) map[string]any {
 			"os_udp_receive_errors": osErrors,
 		},
 	}
+}
+
+// refusedDatagrams says why datagrams were refused and on which line. "damaged" are the kinds that wire damage or truncation
+// produces (the frame never authenticated); "intact" arrived whole and authenticated, so the fault is in what the peer sent
+// or in this side's state, not on the wire.
+func refusedDatagrams(s client.Snapshot) map[string]any {
+	names := bond.MalformedKindNames()
+	kinds := map[string]any{}
+	var damaged, intact uint64
+	for k, n := range s.Receiver.MalformedBy {
+		if n == 0 || k >= len(names) {
+			continue
+		}
+		wire := bond.MalformedKind(k).DamagedInFlight()
+		if wire {
+			damaged += n
+		} else {
+			intact += n
+		}
+		kinds[names[k]] = map[string]any{"count": n, "damaged_in_flight": wire, "sample": s.Receiver.MalformedSample[k]}
+	}
+	lines := map[string]any{}
+	for _, p := range s.Paths {
+		if len(p.Refused) > 0 {
+			lines[strconv.Itoa(p.Local)] = p.Refused
+		}
+	}
+	return map[string]any{"kinds": kinds, "by_line": lines, "damaged_in_flight": damaged, "arrived_intact": intact}
 }

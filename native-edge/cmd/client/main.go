@@ -804,6 +804,7 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 			}
 		}
 		go startDriverHealth(ctx, c, ids)
+		go startAdapterEvents(ctx, c)
 	}
 	go func() { errs <- c.Run(ctx) }()
 	startHangWatch(ctx, filepath.Join(*rootFlag, ".runtime"), func() time.Time { return watchBeat(c.LoopBeat(), olderNonZero(c.DeliverBeat(), bridge.Out.WriteBeat())) },

@@ -34,7 +34,7 @@ func Adapters() ([]Adapter, error) {
 				continue
 			}
 			id := windows.BytePtrToString(a.AdapterName)
-			row := Adapter{Index: int(a.IfIndex), ID: id, Name: windows.UTF16PtrToString(a.FriendlyName), Up: a.OperStatus == 1, Addresses: []string{}}
+			row := Adapter{Index: int(a.IfIndex), ID: id, Name: windows.UTF16PtrToString(a.FriendlyName), Description: windows.UTF16PtrToString(a.Description), Up: a.OperStatus == 1, Addresses: []string{}}
 			for u := a.FirstUnicastAddress; u != nil; u = u.Next {
 				ip := u.Address.IP()
 				if ip != nil && ip.To4() != nil && !ip.IsUnspecified() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() && u.DadState == windows.IpDadStatePreferred {
