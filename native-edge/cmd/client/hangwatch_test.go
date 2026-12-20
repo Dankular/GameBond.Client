@@ -172,3 +172,20 @@ func TestWatchBeatCoversStuckDelivery(t *testing.T) {
 		t.Fatalf("zero loop beat must not mask a stuck delivery: %v", got)
 	}
 }
+
+func TestOlderNonZero(t *testing.T) {
+	now := time.Now()
+	old := now.Add(-time.Minute)
+	if got := olderNonZero(time.Time{}, time.Time{}); !got.IsZero() {
+		t.Fatal("two zero times must stay zero")
+	}
+	if got := olderNonZero(now, time.Time{}); !got.Equal(now) {
+		t.Fatal("a zero second time must be ignored")
+	}
+	if got := olderNonZero(time.Time{}, old); !got.Equal(old) {
+		t.Fatal("a zero first time must be ignored")
+	}
+	if got := olderNonZero(now, old); !got.Equal(old) {
+		t.Fatal("the older time wins")
+	}
+}

@@ -69,9 +69,17 @@ func writeHangDump(dir string, now, beat time.Time) (string, error) {
 		return "", err
 	}
 	defer f.Close()
-	fmt.Fprintf(f, "engine loop blocked (or a Deliver call is stuck: the beat is the older of the two): last pass %s (%s ago); dumped %s; pid %d\n\n", beat.Format(time.RFC3339Nano),
+	fmt.Fprintf(f, "engine loop blocked (or a Deliver call or a write to the stack is stuck: the beat is the oldest of the three): last pass %s (%s ago); dumped %s; pid %d\n\n", beat.Format(time.RFC3339Nano),
 		now.Sub(beat).Round(time.Millisecond), now.Format(time.RFC3339Nano), os.Getpid())
 	return path, pprof.Lookup("goroutine").WriteTo(f, 2)
+}
+
+// olderNonZero returns the older of two times, ignoring a zero time (nothing in progress).
+func olderNonZero(a, b time.Time) time.Time {
+	if a.IsZero() || (!b.IsZero() && b.Before(a)) {
+		return b
+	}
+	return a
 }
 
 // watchBeat is the heartbeat the watchdog judges: the engine loop's last pass, or, while a Deliver call is in

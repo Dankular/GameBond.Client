@@ -82,3 +82,26 @@ func TestRespondDoesNotBlockWhenPipeIsStuck(t *testing.T) {
 		t.Fatal("Respond or Deliver blocked on a stuck pipe")
 	}
 }
+
+func TestWriteBeatShowsAStuckWrite(t *testing.T) {
+	sw := stuckWriter{block: make(chan struct{})}
+	w := NewWriter(sw)
+	if !w.WriteBeat().IsZero() {
+		t.Fatal("no write in flight yet")
+	}
+	go w.Write(KindPacket, []byte{1, 2, 3})
+	deadline := time.Now().Add(2 * time.Second)
+	for w.WriteBeat().IsZero() && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if w.WriteBeat().IsZero() {
+		t.Fatal("a blocked write did not show as in flight")
+	}
+	close(sw.block)
+	for !w.WriteBeat().IsZero() && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if !w.WriteBeat().IsZero() {
+		t.Fatal("beat did not clear after the write finished")
+	}
+}

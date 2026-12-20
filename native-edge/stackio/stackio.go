@@ -64,6 +64,9 @@ type Writer struct {
 	q       chan []byte
 	Dropped atomic.Int64
 	pending atomic.Int64
+	// inflight is when the write now in progress began (UnixNano), 0 when none: a write that stays in flight means
+	// the stack has stopped reading its stdin.
+	inflight atomic.Int64
 }
 
 const tryQueue = 2048
@@ -125,7 +128,9 @@ func (w *Writer) writeRaw(buf []byte) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	t1 := time.Now()
+	w.inflight.Store(t1.UnixNano())
 	_, err := w.w.Write(buf)
+	w.inflight.Store(0)
 	t2 := time.Now()
 	w.writes.Add(1)
 	noteMax(&w.lockMax, &w.lockOver10, t1.Sub(t0))
@@ -143,6 +148,16 @@ func noteMax(max, over10 *atomic.Int64, d time.Duration) {
 			return
 		}
 	}
+}
+
+// WriteBeat is when the write now in progress began, or the zero time when none is. The hang watchdog judges it, so a
+// pipe the stack no longer drains is recovered like any other hang: the queue in TryWrite keeps the client from
+// deadlocking, which also means nothing else would notice.
+func (w *Writer) WriteBeat() time.Time {
+	if v := w.inflight.Load(); v != 0 {
+		return time.Unix(0, v)
+	}
+	return time.Time{}
 }
 
 // Timing reports the write timings: how long a call waited for the lock and how long
