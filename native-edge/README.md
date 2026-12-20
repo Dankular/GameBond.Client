@@ -21,8 +21,8 @@ GOOS=linux GOARCH=amd64 go -C native-edge build -o ../build/gamebond-native-edge
 go -C native-edge build -o ../build/gamebond-native-client.exe ./cmd/client
 ```
 
-The edge needs `/dev/net/tun`; the container entrypoint (`tools/container-entrypoint.sh`)
-handles addressing and NAT. Build the image with `docker compose build` at the root.
+The edge needs `/dev/net/tun`; the container entrypoint (`tools/container-entrypoint.sh` in
+GameBond.Server) handles addressing and NAT.
 
 `testdata/*.json.gz` vectors were generated from the retired Python implementation
 by the scripts in `testdata-gen/` (reference only; they need the old package from git history).

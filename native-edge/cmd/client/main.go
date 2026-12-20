@@ -1,7 +1,7 @@
 // client runs the userspace GameBond VPN and its optional restart supervisor.
 // It bridges the netstack to one or more uplinks, classifies traffic, applies
 // application/link policy, meters usage, and hosts optional LAN legs.
-// Remaining migration evidence and gaps are in docs/go-migration-ledger.md.
+// Remaining migration evidence and gaps are in docs/archive/legacy/go-migration-ledger.md.
 package main
 
 import (

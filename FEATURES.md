@@ -32,7 +32,7 @@ one. "Default" is the value when the flag is absent. Counters appear under
 
 | Feature | What it does | Flag (default) |
 |---|---|---|
-| BFD | A 100 ms frame exchange per path; a path is Up only while both ends hear each other (500 ms detection: 5 missed 100 ms intervals; one-way failures included; per-path state, flap counts and last cause appear in the status under `transport.paths[].bfd`), with a 2 s hold-down after a failure | always on; older peers fall back to the silence timer |
+| BFD | A 100 ms frame exchange per path; a path is Up only while both ends hear each other (150 ms detection: 3 missed 50 ms intervals, widened to the line's own jitter; one-way failures included; per-path state, flap counts and last cause appear in the status under `transport.paths[].bfd`), with a 2 s hold-down after a failure | always on; older peers fall back to the silence timer |
 | Suspect-path replay | Bulk avoids a suspect path and its recent packets are replayed on a live path | `failover_replay` (off) |
 | Flow pinning (ECMP) | Each bulk flow sticks to one path so it arrives in order; new flows pin to the least loaded path; a flow spills to others only when its pin is busy more than 20 ms | `flow_pinning` (off) |
 | Fast reroute | Each pinned flow has a precomputed backup and flips to it on the next packet when BFD, suspect state, loss steering or a hint takes the pin out | with `flow_pinning` |
@@ -42,7 +42,6 @@ one. "Default" is the value when the flag is absent. Counters appear under
 | Feature | What it does | Flag (default) |
 |---|---|---|
 | Fair queue | Per-flow deficit round robin on the bulk queue so one download cannot starve a sparse flow | always on |
-| CoDel with ECN | A flow whose packets wait over 12 ms for 120 ms is ECN-marked (CE) if it negotiated ECN, otherwise dropped | `codel` (off) |
 | DSCP classes | DSCP selects the queue, expiry age and whether a class is replicated; game UDP ports are marked DSCP 46 | `queue_policies`, `game_udp_ports` |
 | Flow profiles | Application traffic profiles retag flows | `flow_profiles` |
 
@@ -109,7 +108,7 @@ These features target a separately supervised Linux gateway control plane. The c
 ## Where the code lives
 
 `native-edge/bond/`: `sender.go`, `receiver.go`, `reorder.go`, `repair.go`,
-`fec.go` and `fec_send.go`, `bfd.go`, `pin.go`, `failover.go`, `codel.go`,
+`fec.go` and `fec_send.go`, `bfd.go`, `pin.go`, `failover.go`,
 `fairqueue.go`, `transmit_queue.go`, `qos.go`. Frame kinds are in `codec.go`
 (Parity = 18, BFD = 19). New kinds are ignored by older peers, so a mixed
 old/new pair keeps working with the new features inactive.

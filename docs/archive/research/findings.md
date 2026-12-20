@@ -2,7 +2,7 @@
 
 Review date: 2026-11-02. Target: installed Speedify 17.2.1.13911 daemon, x86-64, SHA-256 `0098d5e1a34025c5b623f719934d457d324215f4c90a5491d2c1af98c30cc4f8`.
 
-The retained REA/Ghidra export attempted 19,886 discovered internal procedures: 19,882 emitted pseudocode and four failed explicitly. The inventory also contains 397 external imports. This is recovered pseudocode, not original source, an exhaustive proof of executable semantics, or a working proprietary protocol specification. The full export, batch Evidence IDs, failures, and non-return/control-flow limitation are documented in [reconstruction.md](docs/reconstruction.md).
+The retained REA/Ghidra export attempted 19,886 discovered internal procedures: 19,882 emitted pseudocode and four failed explicitly. The inventory also contains 397 external imports. This is recovered pseudocode, not original source, an exhaustive proof of executable semantics, or a working proprietary protocol specification. The full export, batch Evidence IDs, failures, and non-return/control-flow limitation are documented in [reconstruction.md](reconstruction.md).
 
 The user's target is two distinct behaviors sharing one stable VPS exit: immediate selective duplication for CoD, and packet-level aggregation for a single bulk transfer. Keeping each bulk flow on one link protects ordering but cannot aggregate that one transfer. Duplicating all bulk packets consumes both paths without adding unique delivered throughput. Interface byte totals must therefore distinguish useful payload from duplicate/probe overhead.
 
@@ -22,9 +22,9 @@ The user's target is two distinct behaviors sharing one stable VPS exit: immedia
 | Per-flow bounded reordering | `0x140420adc` records gaps after an age threshold. `0x14041e9a0` distinguishes next-sequence, gap-wait, and release-past-gap branches; `0x14041dfee` has a guarded late-recovered delivery path. Evidence `ev_946c074a27f844ae1b92a8c6e9ea4b177174ed6d85d25abbf2ca0885348a482d`, `ev_5679540b84547d04bc304554b40388c242f680bdde33f912e174e11393d96329`. | Exact flag mappings and defaults remain incomplete. Fixed-delay buffering is not a proposed gaming default. |
 | Per-path MTU negotiation/fallback | `0x14043834e` handles distinct probe/response/decision/update messages. `0x14043bc92` can invoke `0x14043ba20` on a specific send error; the latter decreases an estimate by 20 bytes under a bound check. Evidence `ev_459b57dc766a02f1b1fe124ea2b7b015041f93010a47fc1667d13b4331d883fe`, `ev_654b82d999dcbe967882e9f8811976caf5817f908e3a040cbf0599c09e3711cb`. | Candidate table, every overhead mode, and complete runtime convergence are not established. A healthy small probe does not prove full-size game datagrams fit. |
 
-The earlier direct-recovery attribution to `0x14045e15c` was wrong: both its prior record and full export show a `CreditFailoverBlock` queue callback wrapper. The corrected ledger preserves that mistake explicitly; see [the correction and complete recovery chain](docs/analysis-recovery.md).
+The earlier direct-recovery attribution to `0x14045e15c` was wrong: both its prior record and full export show a `CreditFailoverBlock` queue callback wrapper. The corrected ledger preserves that mistake explicitly; see [the correction and complete recovery chain](analysis-recovery.md).
 
-The supplied [17.2.1 SDK release notes](https://speedify.github.io/speedify-sdk-docs/desktop/whatsnew.html#whatsnew_1721) map to the binary's `set_tcp_cca` registration at `0x1402eb7b2`, handler `0x1402f4e00`, selector `0x193`, parser `0x14038b0a8`, and configuration reader/setter `0x14038b40b`/`0x14038b26f`. The parser and setter have Evidence `ev_e507f36766f0c571f5d6f6201a6013a0ccc43b244415a9691939ae9105abb60f`. This is the underlying TCP transport algorithm setting; it does not establish that the internal BBR-like controller is the SDK's selected kernel algorithm. No earlier build was supplied to prove a version-to-version change. The full crosswalk is in [channel-bonding-review.md](docs/channel-bonding-review.md).
+The supplied [17.2.1 SDK release notes](https://speedify.github.io/speedify-sdk-docs/desktop/whatsnew.html#whatsnew_1721) map to the binary's `set_tcp_cca` registration at `0x1402eb7b2`, handler `0x1402f4e00`, selector `0x193`, parser `0x14038b0a8`, and configuration reader/setter `0x14038b40b`/`0x14038b26f`. The parser and setter have Evidence `ev_e507f36766f0c571f5d6f6201a6013a0ccc43b244415a9691939ae9105abb60f`. This is the underlying TCP transport algorithm setting; it does not establish that the internal BBR-like controller is the SDK's selected kernel algorithm. No earlier build was supplied to prove a version-to-version change. The full crosswalk is in [channel-bonding-review.md](channel-bonding-review.md).
 
 Quoted-literal searches of the successfully exported files found no matching `fec`, `parity`, `erasure`, Reed-Solomon, or forward-error-correction terms. This is a bounded negative search, not proof that FEC is absent. No coding matrix, repair-symbol generation, FEC rate, or server implementation was recovered.
 
@@ -52,7 +52,7 @@ Compare each physical link alone with both links together for one bulk stream an
 
 Aggregated useful throughput is limited by path asymmetry, protocol overhead, the VPS, remote service, and receiver behavior. Summing interface byte counters or duplicating bulk packets is not evidence of speed aggregation. No no-disconnection guarantee follows from static analysis or a successful loopback test.
 
-Detailed retained reviews: [channel bonding](docs/channel-bonding-review.md), [scheduling/congestion](docs/analysis-scheduling.md), [loss recovery/reordering/MTU](docs/analysis-recovery.md).
+Detailed retained reviews: [channel bonding](channel-bonding-review.md), [scheduling/congestion](analysis-scheduling.md), [loss recovery/reordering/MTU](analysis-recovery.md).
 
 ## Implemented log attachment
 
@@ -156,7 +156,7 @@ Not established: no live or physical-link measurement was taken. Detection laten
 
 ## Data-plane loss evidence, deadline-aware repair and per-path MTU
 
-Implements steps 1-3 of the suggested order in [analysis-recovery.md](docs/analysis-recovery.md). These are original GameBond designs informed by the retained Speedify evidence (range-based gap requests, explicit unavailable feedback, `0x21`-`0x24` MTU probe/response/decision/update messages, stepwise fallback). They are not Speedify wire formats or recovered constants.
+Implements steps 1-3 of the suggested order in [analysis-recovery.md](analysis-recovery.md). These are original GameBond designs informed by the retained Speedify evidence (range-based gap requests, explicit unavailable feedback, `0x21`-`0x24` MTU probe/response/decision/update messages, stepwise fallback). They are not Speedify wire formats or recovered constants.
 
 **Wire compatibility.** Five new authenticated message kinds (`DATA_COPY` 13, `MTU_PROBE` 14, `MTU_ACK` 15, `REPAIR_NA` 16, `COPY_REPORT` 17). A bonded receiver accepts all of them always; a sender emits them only when the option below is on (`REPAIR_NA` only in answer to a `REPAIR`). A peer built before this change drops them as malformed, so **upgrade the server first**, then enable options on the client. Legacy GB01 mode is unchanged and the options require `bonding_mode`. All three options default off.
 
@@ -176,7 +176,7 @@ Implements steps 1-3 of the suggested order in [analysis-recovery.md](docs/analy
 
 ## Sender-driven failover replay (`failover_replay`)
 
-Speedify's failover chain (`0x14028f9d4` -> `0x140424d64` -> `0x140299434`, see [analysis-recovery.md](docs/analysis-recovery.md)) takes the packets buffered for a failed connection and retries them on another one, without waiting for the receiver. Before this change GameBond learned of a dead path only after `path_timeout` (2.0 s default): early probe-loss detection needs a *later* probe on the same path to be answered, which cannot happen on a dead link. For that window the striper kept writing bulk into the dead path, and recovery depended on the receiver noticing a gap. That never happens for a **tail** loss (nothing follows the lost packet) or for non-TCP bulk, which the receiver never asks to repair.
+Speedify's failover chain (`0x14028f9d4` -> `0x140424d64` -> `0x140299434`, see [analysis-recovery.md](analysis-recovery.md)) takes the packets buffered for a failed connection and retries them on another one, without waiting for the receiver. Before this change GameBond learned of a dead path only after `path_timeout` (2.0 s default): early probe-loss detection needs a *later* probe on the same path to be answered, which cannot happen on a dead link. For that window the striper kept writing bulk into the dead path, and recovery depended on the receiver noticing a gap. That never happens for a **tail** loss (nothing follows the lost packet) or for non-TCP bulk, which the receiver never asks to repair.
 
 Original GameBond design, opt-in (`failover_replay`, default off, requires `bonding_mode`). **No wire change**: replays are ordinary `STRIPED` packets with the original flow and sequence, so no peer upgrade is needed and the receiver's existing duplicate suppression absorbs any packet that had already arrived.
 
