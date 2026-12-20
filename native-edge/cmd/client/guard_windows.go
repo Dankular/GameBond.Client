@@ -22,6 +22,14 @@ func enforceStartupGuards() error {
 	if os.Getenv("GAMEBOND_ALLOW_UNELEVATED") != "1" && !windows.GetCurrentProcessToken().IsElevated() {
 		return errors.New("the GameBond client must run elevated (Administrator): the LAN bridge needs promiscuous mode. Start it with tools\\install-client.ps1 or tools\\elevate.ps1")
 	}
+	if instanceHandle != 0 {
+		// This process already owns the lock: the supervisor restarts session() inside the same process, and a
+		// restart must not be refused by the lock the previous session of this very process still holds. Before
+		// this check every in-process restart failed with "another GameBond client is already running", the
+		// process stayed up with no tunnel and a stale status, and the hang watchdog (which only watches a running
+		// session) never fired (2026-12-20 03:13, 04:47, 05:3x).
+		return nil
+	}
 	name, err := windows.UTF16PtrFromString(instanceMutexName)
 	if err != nil {
 		return err

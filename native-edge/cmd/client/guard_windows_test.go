@@ -25,9 +25,20 @@ func TestSecondInstanceIsRefused(t *testing.T) {
 	if err := enforceStartupGuards(); err != nil {
 		t.Fatalf("first instance must start: %v", err)
 	}
+	// The supervisor restarts session() in this same process: the owner must be let back in, or a single failed session
+	// leaves a zombie client that can never reconnect.
+	for i := 0; i < 3; i++ {
+		if err := enforceStartupGuards(); err != nil {
+			t.Fatalf("restart %d of the owning process was refused: %v", i+1, err)
+		}
+	}
+	// A different process does not hold instanceHandle; pretend to be one.
+	owned := instanceHandle
+	instanceHandle = 0
 	err := enforceStartupGuards()
+	instanceHandle = owned
 	if err == nil || !strings.Contains(err.Error(), "already running") {
-		t.Fatalf("second instance must be refused, got %v", err)
+		t.Fatalf("a second process must be refused, got %v", err)
 	}
 }
 
