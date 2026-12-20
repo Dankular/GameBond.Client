@@ -784,14 +784,14 @@ func emuRun(t *testing.T, tc emuCase, download bool) {
 	tq := engine.Transmit.Stats()
 	srvPaths := engine.Sender.Paths(time.Now())
 	emu.Unlock()
-	fmt.Printf("    server queue: admitted=%d completed=%d expired=%d expiredInWait=%d rejected=%d evictedBulk=%d codelDropped=%d peakPackets=%d queued=%d\n", tq.Admitted, tq.Completed, tq.Expired, tq.ExpiredInWait, tq.Rejected, tq.EvictedBulk, tq.CoDelDropped, tq.PeakPackets, tq.QueuedPackets)
+	fmt.Printf("    server queue: admitted=%d completed=%d expired=%d expiredInWait=%d rejected=%d evictedBulk=%d peakPackets=%d queued=%d\n", tq.Admitted, tq.Completed, tq.Expired, tq.ExpiredInWait, tq.Rejected, tq.EvictedBulk, tq.PeakPackets, tq.QueuedPackets)
 	for i, p := range srvPaths {
 		b := p.Budget
 		fmt.Printf("    server path %d: rtt=%.1fms | budget rate=%v deliveryRate=%v window=%v inflight=%v queueDelay=%v startup=%v appLimited=%v pacingWait=%v sackLost=%v tailLost=%v backoffs=%v delayBackoffs=%v acked=%v sent=%v\n", i,
 			p.RTTMilliseconds, b["rate_mbps"], b["delivery_rate_mbps"], b["window_bytes"], b["inflight_bytes"], b["queue_delay_ms"], b["startup"], b["app_limited"], b["pacing_wait_ratio"], b["sack_lost"], b["tail_lost"], b["backoffs"], b["delay_backoffs"], b["acked_packets"], b["sent_packets"])
 	}
 	q := snap.Queue
-	fmt.Printf("    client queue: admitted=%d completed=%d expired=%d expiredInWait=%d rejected=%d evictedBulk=%d codelDropped=%d peakPackets=%d queued=%d\n", q.Admitted, q.Completed, q.Expired, q.ExpiredInWait, q.Rejected, q.EvictedBulk, q.CoDelDropped, q.PeakPackets, q.QueuedPackets)
+	fmt.Printf("    client queue: admitted=%d completed=%d expired=%d expiredInWait=%d rejected=%d evictedBulk=%d peakPackets=%d queued=%d\n", q.Admitted, q.Completed, q.Expired, q.ExpiredInWait, q.Rejected, q.EvictedBulk, q.PeakPackets, q.QueuedPackets)
 	for i, p := range snap.Paths {
 		b := p.Budget
 		fmt.Printf("    client path %d: rtt=%.1fms jitter=%.1fms | budget rate=%v deliveryRate=%v window=%v inflight=%v queueDelay=%v startup=%v appLimited=%v pacingWait=%v sackLost=%v tailLost=%v backoffs=%v delayBackoffs=%v congestionEpochs=%v lateCopies=%v firstWins=%v\n", i,

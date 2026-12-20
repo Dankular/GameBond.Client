@@ -6,6 +6,21 @@ work. Each statement is marked **measured** (a run in the rig, numbers given), *
 
 Constraint that stays: first-packet-wins with full duplication. Striping is rejected (it defeats first-packet-wins).
 
+## Outcome on the live system (2026-12-19 and 20)
+
+Measured on the running exits with per-second counters, not in the rig. Details and commits are in the Core changelog.
+What actually held throughput below the line rate, in the order found:
+
+1. **CoDel** counted pacer hold time as queue delay and dropped ~0.4% of downloads (every TCP flow stuck near 4-5 Mbit/s). Removed.
+2. **Redundancy copies buried the weak line**: copies bypass the pacer, so line 2 held 120-190 ms of its own queue, and the exit queue expired ~1-2% of packets. Copies now keep off a bloated line (small game/voice copies always go).
+3. **Head-of-line blocking on a pinned flow**: one packet waiting for a busy pinned line held every flow behind it. Flows now spill at 128 queued packets.
+4. **The exit queue was too small for a flow-start burst** (1.3-1.7k rejections per start). Now 8192 packets / 16 MiB; `MaxAge` bounds the delay.
+5. **The pacer lost its burst credit to copies**: a copy restarted the line's rate clock, so a line carrying primaries and copies released ~1 packet per wake-up (49.6 of ~92 Mbit/s in simulation). Copies now get the same credit.
+
+After these the exit queue stays shallow, expiries went from 5,210 to 14 over three 16-flow runs, and a run reached 98 Mbit/s. What remains in short tests is mostly the **servers' own TCP slow start** and their per-connection throttling; the bond's windows and pacer are not binding.
+
+Things tried that did not help: a polling loop in place of the 1 ms epoll sleep (`spin_window_us`; no gain, 2-core exit at load 2.9; off), and the `GB_SRV_SPIN` rig knob below predicted a gain the live exit did not show. Treat rig numbers here as hypotheses, not results.
+
 ## The rig
 
 `netstack/emu_bond_test.go`, skipped unless `GB_EMU=1`. gVisor TCP (the wireguard-go netstack the client uses) ->

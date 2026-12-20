@@ -1,7 +1,7 @@
 // client runs the userspace GameBond VPN and its optional restart supervisor.
 // It bridges the netstack to one or more uplinks, classifies traffic, applies
 // application/link policy, meters usage, and hosts optional LAN legs.
-// Remaining migration evidence and gaps are in docs/go-migration-ledger.md.
+// Remaining migration evidence and gaps are in docs/archive/legacy/go-migration-ledger.md.
 package main
 
 import (
@@ -71,7 +71,7 @@ type fileConfig struct {
 	ExitLastResort     []string                     `json:"exit_last_resort"`
 	LANHostProxies     []lanHostProxy               `json:"lan_host_proxies"`
 	NATFullConeUDP     *bool                        `json:"nat_full_cone_udp"` // endpoint-independent UDP through the client NAT; default on, matching the exit
-	CoDel              bool                         `json:"codel"`
+	CoDel              bool                         `json:"codel"` // ignored: CoDel was removed; kept so existing configs load
 	Protection         string                       `json:"protection"` // ignored: every packet is always duplicated
 	ParityRowsMin      int                          `json:"parity_rows_min"`
 	ParityRowsMax      int                          `json:"parity_rows_max"`
@@ -630,7 +630,7 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 				}
 			}
 		}, Key: key, Session: session, Server: peer, Uplinks: specs, Available: available,
-		MTU: clientMTU, Discover: cfg.PathMTU, Failover: cfg.FailoverReplay, FlowPinning: cfg.FlowPinning, StripeAbove: cfg.StripeAbove, FastLaneAbove: cfg.FastLaneAbove, CoDel: cfg.CoDel, ParityRowsMin: cfg.ParityRowsMin, ParityRowsMax: cfg.ParityRowsMax,
+		MTU: clientMTU, Discover: cfg.PathMTU, Failover: cfg.FailoverReplay, FlowPinning: cfg.FlowPinning, StripeAbove: cfg.StripeAbove, FastLaneAbove: cfg.FastLaneAbove, ParityRowsMin: cfg.ParityRowsMin, ParityRowsMax: cfg.ParityRowsMax,
 		InitialMbps: max(cfg.InitialMbps, 1), MaxMbps: max(cfg.MaxMbps, 100), Deliver: routed.Deliver, Outer: outer, QoS: &qosSettings, LossTracking: cfg.LossTracking, LabMode: cfg.LabMode, CompactFrames: cfg.CompactFrames, DelayControl: cfg.DelayControl, StrictDuplication: cfg.StrictDuplication, EvidenceHold: cfg.EvidenceHold, PolicySeed: cfg.PolicySeed, HousekeepingInterval: time.Duration(cfg.HousekeepingMicros) * time.Microsecond, SendBatch: cfg.SendBatch, RepairFastDup: cfg.RepairFastDup, ShortStriped: cfg.ShortStriped}
 	c, err := client.New(clientCfg)
 	if err != nil {
@@ -760,6 +760,23 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 	var readyOnce sync.Once
 	created := time.Now()
 	errs := make(chan error, 3)
+	// The stack stopped draining its stdin: end the session now (which kills the stack and restarts the tunnel)
+	// instead of waiting for the hang watchdog to restart the whole client.
+	go func() {
+		tick := time.NewTicker(500 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-tick.C:
+				if beat := bridge.Out.WriteBeat(); !beat.IsZero() && now.Sub(beat) > stackWriteStall {
+					errs <- fmt.Errorf("the stack stopped reading its stdin: a write has been blocked for %s", now.Sub(beat).Round(time.Millisecond))
+					return
+				}
+			}
+		}
+	}()
 	go func() {
 		select {
 		case e := <-proxyFail:
@@ -789,7 +806,7 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 		go startDriverHealth(ctx, c, ids)
 	}
 	go func() { errs <- c.Run(ctx) }()
-	startHangWatch(ctx, filepath.Join(*rootFlag, ".runtime"), c.LoopBeat,
+	startHangWatch(ctx, filepath.Join(*rootFlag, ".runtime"), func() time.Time { return watchBeat(c.LoopBeat(), olderNonZero(c.DeliverBeat(), bridge.Out.WriteBeat())) },
 		func(f string, a ...any) { fmt.Fprintf(logOut, f+"\n", a...) }, spawnRecovery, os.Exit)
 	startDishWatch(ctx, cfg.Dish, c)
 	startDishGrid(ctx, cfg.Dish, c)
@@ -911,6 +928,12 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 		}
 	}()
 	err = <-errs
+	// Ending a session must not hang. If teardown takes more than teardownLimit (a blocked pipe, a stuck close) the
+	// session's own hang watchdog is already gone with its context, so this guard dumps the stacks and restarts the
+	// client (2026-12-20 03:13: the stack died, the process stayed up with no tunnel until the user disconnected).
+	teardownDone := make(chan struct{})
+	defer close(teardownDone)
+	go guardTeardown(teardownDone, filepath.Join(*rootFlag, ".runtime"), func(f string, a ...any) { fmt.Fprintf(logOut, f+"\n", a...) })
 	stop()
 	_ = stack.Wait()
 	if parent.Err() != nil {

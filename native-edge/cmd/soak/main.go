@@ -101,7 +101,7 @@ func run() error {
 	}
 	qos := bond.DefaultQoSSettings()
 	cfg := client.Config{Key: key, Session: session, Server: net.addr(0), FailoverAfter: *afterFlag, Uplinks: specs,
-		Failover: true, FlowPinning: true, CoDel: true, LossTracking: true, DelayControl: true, InitialMbps: 10, MaxMbps: 300,
+		Failover: true, FlowPinning: true, LossTracking: true, DelayControl: true, InitialMbps: 10, MaxMbps: 300,
 		MTU: 1280 + bond.Overhead + 24, QoS: &qos,
 		Deliver: func(p []byte) {
 			now := time.Now()

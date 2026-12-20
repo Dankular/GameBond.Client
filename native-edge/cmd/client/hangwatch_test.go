@@ -147,3 +147,45 @@ func TestHangWatchStopsRestartingAfterRepeatedHangs(t *testing.T) {
 		t.Fatalf("no recovery expected, got %d", recovered.Load())
 	}
 }
+
+func TestWatchBeatCoversStuckDelivery(t *testing.T) {
+	now := time.Now()
+	loop := now.Add(-time.Millisecond) // the engine loop is healthy
+	if got := watchBeat(loop, time.Time{}); !got.Equal(loop) {
+		t.Fatalf("idle delivery must leave the loop beat alone: %v", got)
+	}
+	stuck := now.Add(-20 * time.Second)
+	if got := watchBeat(loop, stuck); !got.Equal(stuck) {
+		t.Fatalf("a Deliver stuck for 20 s must be the beat the watchdog sees: %v", got)
+	}
+	det := &hangDetector{after: hangAfter}
+	if det.check(now, watchBeat(loop, stuck)) || !det.check(now.Add(time.Second), watchBeat(loop, stuck)) {
+		t.Fatal("two stale readings of a stuck delivery must trip the detector")
+	}
+	// A Deliver that began a moment ago is normal and must not trip anything.
+	det = &hangDetector{after: hangAfter}
+	if det.check(now, watchBeat(loop, now.Add(-50*time.Millisecond))) || det.check(now.Add(time.Second), watchBeat(loop, now.Add(-50*time.Millisecond))) {
+		t.Fatal("a fresh Deliver call is not a hang")
+	}
+	// Before the loop has ever beaten, the delivery start is not hidden by the zero loop beat.
+	if got := watchBeat(time.Time{}, stuck); !got.Equal(stuck) {
+		t.Fatalf("zero loop beat must not mask a stuck delivery: %v", got)
+	}
+}
+
+func TestOlderNonZero(t *testing.T) {
+	now := time.Now()
+	old := now.Add(-time.Minute)
+	if got := olderNonZero(time.Time{}, time.Time{}); !got.IsZero() {
+		t.Fatal("two zero times must stay zero")
+	}
+	if got := olderNonZero(now, time.Time{}); !got.Equal(now) {
+		t.Fatal("a zero second time must be ignored")
+	}
+	if got := olderNonZero(time.Time{}, old); !got.Equal(old) {
+		t.Fatal("a zero first time must be ignored")
+	}
+	if got := olderNonZero(now, old); !got.Equal(old) {
+		t.Fatal("the older time wins")
+	}
+}

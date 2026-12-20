@@ -46,6 +46,7 @@ func TestBridgeMovesPacketsAndEventsBothWays(t *testing.T) {
 	if err := b.Respond(map[string]any{"type": "app_authorization_response", "allow": false}); err != nil {
 		t.Fatal(err)
 	}
+	b.Out.Flush()
 	f1, _ := Read(&toStack)
 	f2, _ := Read(&toStack)
 	if f1.Kind != KindPacket || string(f1.Payload) != "reply" || f2.Kind != KindStackAnswer || b.Injected.Load() != 1 || b.Malformed.Load() != 2 {

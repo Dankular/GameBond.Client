@@ -24,6 +24,12 @@ func loopbackServer(t *testing.T, ctx context.Context, key, session []byte, got 
 // loopbackServerRole is loopbackServer advertising a gateway provisioning (nil: none).
 func loopbackServerRole(t *testing.T, ctx context.Context, key, session []byte, got func([]byte), prov *bond.GatewayProvisioning) netip.AddrPort {
 	t.Helper()
+	return loopbackServerWith(t, ctx, key, session, got, prov, nil)
+}
+
+// loopbackServerWith is loopbackServerRole also announcing a host load report (nil: none), like a real exit does.
+func loopbackServerWith(t *testing.T, ctx context.Context, key, session []byte, got func([]byte), prov *bond.GatewayProvisioning, load func() []byte) netip.AddrPort {
+	t.Helper()
 	codec, _ := bond.NewCodec(key, session, "server")
 	r, err := bond.NewReceiver(codec, 1400)
 	if err != nil {
@@ -33,6 +39,9 @@ func loopbackServerRole(t *testing.T, ctx context.Context, key, session []byte, 
 		if err := r.SetGatewayProvisioning(prov); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if load != nil {
+		r.SetLoadFunc(load)
 	}
 	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {

@@ -64,7 +64,6 @@ type Config struct {
 	RepairFastDup bool
 	// ShortStriped advertises the 16-byte striped header; it is used once the server advertises it too.
 	ShortStriped bool
-	CoDel        bool // per-flow CoDel with ECN marking on the bulk queue
 	// ECN enables RFC 6040 outer-header ECN on raw UDP uplinks. Support is
 	// advertised in the existing version exchange; legacy exits receive no ECT.
 	ECN bool
@@ -167,6 +166,10 @@ type Client struct {
 	// beat is the wall time (UnixNano) of the engine loop's last pass. The loop wakes every millisecond, so a beat
 	// that stops moving means the loop is blocked: see LoopBeat and the hang watchdog in cmd/client.
 	beat             atomic.Int64
+	// deliverBegin is the wall time (UnixNano) the delivery goroutine started its current Deliver call; 0 while idle.
+	// One goroutine hands every inbound packet to the LAN and the stack, so a Deliver that never returns silences the
+	// whole inbound side while the engine loop (BFD, probes, status) keeps beating: see DeliverBeat.
+	deliverBegin     atomic.Int64
 	rebinds          uint64
 	serverPtr        atomic.Pointer[netip.AddrPort]
 	fo               failoverState
@@ -399,6 +402,16 @@ func (c *Client) write(d bond.Datagram) error {
 	return err
 }
 
+// DeliverBeat is when the Deliver call now in progress began; zero when delivery is idle. A value that stays old means
+// the consumer of delivered packets is blocked. Safe from any goroutine.
+func (c *Client) DeliverBeat() time.Time {
+	n := c.deliverBegin.Load()
+	if n == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, n)
+}
+
 // LoopBeat is when the engine loop last completed a wake-up pass; zero before Run starts. Safe from any goroutine.
 func (c *Client) LoopBeat() time.Time {
 	n := c.beat.Load()
@@ -438,7 +451,9 @@ func (c *Client) Run(ctx context.Context) error {
 				return
 			case p := <-deliverQ:
 				t0 := hrclock.Now()
+				c.deliverBegin.Store(time.Now().UnixNano())
 				c.cfg.Deliver(p)
+				c.deliverBegin.Store(0)
 				ms := float64(hrclock.Now().Sub(t0)) / float64(time.Millisecond)
 				c.mu.Lock()
 				l := &c.loop

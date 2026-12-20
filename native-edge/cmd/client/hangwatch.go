@@ -69,9 +69,53 @@ func writeHangDump(dir string, now, beat time.Time) (string, error) {
 		return "", err
 	}
 	defer f.Close()
-	fmt.Fprintf(f, "engine loop blocked: last pass %s (%s ago); dumped %s; pid %d\n\n", beat.Format(time.RFC3339Nano),
+	fmt.Fprintf(f, "engine loop blocked (or a Deliver call or a write to the stack is stuck: the beat is the oldest of the three): last pass %s (%s ago); dumped %s; pid %d\n\n", beat.Format(time.RFC3339Nano),
 		now.Sub(beat).Round(time.Millisecond), now.Format(time.RFC3339Nano), os.Getpid())
 	return path, pprof.Lookup("goroutine").WriteTo(f, 2)
+}
+
+const (
+	// stackWriteStall is how long a write to the stack may stay blocked before the session is ended.
+	stackWriteStall = 3 * time.Second
+	// teardownLimit is how long ending a session may take before the client restarts itself.
+	teardownLimit = 10 * time.Second
+)
+
+// guardTeardown restarts the client if done is not closed within teardownLimit. It runs outside the session's
+// context on purpose: the session's own watchdog stops when that context ends.
+func guardTeardown(done <-chan struct{}, dir string, logf func(string, ...any)) {
+	select {
+	case <-done:
+		return
+	case <-time.After(teardownLimit):
+	}
+	now := time.Now()
+	if path, err := writeHangDump(dir, now, now.Add(-teardownLimit)); err == nil {
+		logf("session teardown stuck for %s; goroutines in %s; restarting the client", teardownLimit, path)
+	}
+	if err := spawnRecovery(); err != nil {
+		logf("restart helper failed: %v", err)
+	}
+	os.Exit(70)
+}
+
+// olderNonZero returns the older of two times, ignoring a zero time (nothing in progress).
+func olderNonZero(a, b time.Time) time.Time {
+	if a.IsZero() || (!b.IsZero() && b.Before(a)) {
+		return b
+	}
+	return a
+}
+
+// watchBeat is the heartbeat the watchdog judges: the engine loop's last pass, or, while a Deliver call is in
+// progress, the moment that call began if it is older. Delivery runs on one goroutine for the whole inbound side, so
+// a Deliver stuck in a blocking write freezes the LAN and the PC's internet while the loop still answers BFD and keeps
+// the status file fresh (2026-12-19 21:38: four minutes of total outage that no watchdog saw).
+func watchBeat(loop, deliver time.Time) time.Time {
+	if deliver.IsZero() || (!loop.IsZero() && loop.Before(deliver)) {
+		return loop
+	}
+	return deliver
 }
 
 // startHangWatch runs until ctx ends. beat reports the engine loop's last pass; exit ends the process.

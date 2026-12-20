@@ -489,7 +489,6 @@ func (c *Client) buildStack(server netip.AddrPort, now time.Time, plainOnly bool
 	if err != nil {
 		return nil, err
 	}
-	q.EnableCoDel(cfg.CoDel)
 	var qos *bond.AdaptiveQoS
 	if cfg.QoS != nil {
 		if qos, err = bond.NewAdaptiveQoS(*cfg.QoS); err != nil {
@@ -685,6 +684,11 @@ func (c *Client) failoverTick(now time.Time) error {
 		// Slow path: long silence confirmed by the health breaker needs no same-uplink proof.
 		if slow != nil && f.silent >= activeTimeout && activeInfo.health.state == "open" {
 			return c.promote(slow, now, failReason(slow)+" ("+describeHearing(f.activeHeard, slow.heard, live, now)+")", true)
+		}
+	}
+	if f.silent < f.fast {
+		if target, reason := c.drainTarget(now); target != nil {
+			return c.promote(target, now, reason, false)
 		}
 	}
 	if f.silent < f.fast && !moveOnlyOnFailure {
