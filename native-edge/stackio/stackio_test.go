@@ -63,3 +63,22 @@ func TestTryWriteNeverBlocksOnStuckPipe(t *testing.T) {
 		t.Fatal("expected drops once the queue filled")
 	}
 }
+
+func TestRespondDoesNotBlockWhenPipeIsStuck(t *testing.T) {
+	sw := stuckWriter{block: make(chan struct{})}
+	defer close(sw.block)
+	b := &Bridge{Out: NewWriter(sw)}
+	done := make(chan struct{})
+	go func() {
+		for i := 0; i < 5000; i++ {
+			b.Deliver([]byte{0x45, 0, 0, 20, 0, 0, 0, 0, 64, 17, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2})
+			_ = b.Respond(map[string]any{"ok": true})
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Respond or Deliver blocked on a stuck pipe")
+	}
+}

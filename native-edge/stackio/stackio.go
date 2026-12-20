@@ -63,9 +63,18 @@ type Writer struct {
 	qOnce   sync.Once
 	q       chan []byte
 	Dropped atomic.Int64
+	pending atomic.Int64
 }
 
 const tryQueue = 2048
+
+// Flush waits until everything queued by TryWrite has been written (for tests and
+// orderly shutdown; it blocks while the pipe is stuck).
+func (w *Writer) Flush() {
+	for w.pending.Load() > 0 {
+		time.Sleep(time.Millisecond)
+	}
+}
 
 // TryWrite queues one frame and returns at once. It reports false and counts a drop
 // when the queue is full (the reader is not draining the pipe). The delivery path
@@ -79,6 +88,7 @@ func (w *Writer) TryWrite(kind byte, payload []byte) bool {
 		go func() {
 			for b := range w.q {
 				w.writeRaw(b)
+				w.pending.Add(-1)
 			}
 		}()
 	})
@@ -86,10 +96,12 @@ func (w *Writer) TryWrite(kind byte, payload []byte) bool {
 	buf[0] = kind
 	binary.BigEndian.PutUint16(buf[1:], uint16(len(payload)))
 	copy(buf[3:], payload)
+	w.pending.Add(1)
 	select {
 	case w.q <- buf:
 		return true
 	default:
+		w.pending.Add(-1)
 		w.Dropped.Add(1)
 		return false
 	}
