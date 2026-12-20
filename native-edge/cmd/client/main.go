@@ -760,6 +760,23 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 	var readyOnce sync.Once
 	created := time.Now()
 	errs := make(chan error, 3)
+	// The stack stopped draining its stdin: end the session now (which kills the stack and restarts the tunnel)
+	// instead of waiting for the hang watchdog to restart the whole client.
+	go func() {
+		tick := time.NewTicker(500 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-tick.C:
+				if beat := bridge.Out.WriteBeat(); !beat.IsZero() && now.Sub(beat) > stackWriteStall {
+					errs <- fmt.Errorf("the stack stopped reading its stdin: a write has been blocked for %s", now.Sub(beat).Round(time.Millisecond))
+					return
+				}
+			}
+		}
+	}()
 	go func() {
 		select {
 		case e := <-proxyFail:
@@ -911,6 +928,12 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 		}
 	}()
 	err = <-errs
+	// Ending a session must not hang. If teardown takes more than teardownLimit (a blocked pipe, a stuck close) the
+	// session's own hang watchdog is already gone with its context, so this guard dumps the stacks and restarts the
+	// client (2026-12-20 03:13: the stack died, the process stayed up with no tunnel until the user disconnected).
+	teardownDone := make(chan struct{})
+	defer close(teardownDone)
+	go guardTeardown(teardownDone, filepath.Join(*rootFlag, ".runtime"), func(f string, a ...any) { fmt.Fprintf(logOut, f+"\n", a...) })
 	stop()
 	_ = stack.Wait()
 	if parent.Err() != nil {

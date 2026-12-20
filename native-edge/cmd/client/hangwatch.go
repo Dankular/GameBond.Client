@@ -74,6 +74,31 @@ func writeHangDump(dir string, now, beat time.Time) (string, error) {
 	return path, pprof.Lookup("goroutine").WriteTo(f, 2)
 }
 
+const (
+	// stackWriteStall is how long a write to the stack may stay blocked before the session is ended.
+	stackWriteStall = 3 * time.Second
+	// teardownLimit is how long ending a session may take before the client restarts itself.
+	teardownLimit = 10 * time.Second
+)
+
+// guardTeardown restarts the client if done is not closed within teardownLimit. It runs outside the session's
+// context on purpose: the session's own watchdog stops when that context ends.
+func guardTeardown(done <-chan struct{}, dir string, logf func(string, ...any)) {
+	select {
+	case <-done:
+		return
+	case <-time.After(teardownLimit):
+	}
+	now := time.Now()
+	if path, err := writeHangDump(dir, now, now.Add(-teardownLimit)); err == nil {
+		logf("session teardown stuck for %s; goroutines in %s; restarting the client", teardownLimit, path)
+	}
+	if err := spawnRecovery(); err != nil {
+		logf("restart helper failed: %v", err)
+	}
+	os.Exit(70)
+}
+
 // olderNonZero returns the older of two times, ignoring a zero time (nothing in progress).
 func olderNonZero(a, b time.Time) time.Time {
 	if a.IsZero() || (!b.IsZero() && b.Before(a)) {
