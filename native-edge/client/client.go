@@ -30,6 +30,10 @@ type Config struct {
 	Uplinks      []uplink.Spec
 	// Available parks initially offline slots; nil means all are available.
 	Available []bool
+	// OpenVirtual opens an uplink whose Spec.Virtual is set: a userspace line
+	// such as a PPPoE session. It must return a socket that survives the line
+	// reconnecting. Nil means virtual uplinks are refused.
+	OpenVirtual func(id string) (uplink.Conn, error)
 	// Policies has one entry per uplink; nil means no LINK_POLICY is sent.
 	Policies []bond.PathPolicy
 	// Groups places uplinks into scheduling groups and binds traffic classes to them
@@ -142,7 +146,7 @@ type Client struct {
 	sender      *bond.Sender
 	queue       *bond.TransmitQueue
 	qos         *bond.AdaptiveQoS
-	conns       []*net.UDPConn
+	conns       []uplink.Conn
 	ecnConns    []bool
 	socks       []*carrier.Socket // nil entry: plain UDP
 	lastRec     []time.Time
@@ -165,7 +169,7 @@ type Client struct {
 	done        chan struct{}
 	// beat is the wall time (UnixNano) of the engine loop's last pass. The loop wakes every millisecond, so a beat
 	// that stops moving means the loop is blocked: see LoopBeat and the hang watchdog in cmd/client.
-	beat             atomic.Int64
+	beat atomic.Int64
 	// deliverBegin is the wall time (UnixNano) the delivery goroutine started its current Deliver call; 0 while idle.
 	// One goroutine hands every inbound packet to the LAN and the stack, so a Deliver that never returns silences the
 	// whole inbound side while the engine loop (BFD, probes, status) keeps beating: see DeliverBeat.
@@ -273,23 +277,23 @@ func New(cfg Config) (*Client, error) {
 		if !live {
 			spec = uplink.Spec{Addr: netip.MustParseAddr("127.0.0.1")}
 		}
-		conn, err := uplink.Open(spec)
+		conn, err := c.openUplink(spec)
 		if err != nil {
 			c.closeConns()
 			return nil, fmt.Errorf("uplink %d: %w", i, err)
 		}
 		c.conns = append(c.conns, conn)
 		var sock *carrier.Socket
-		if live && cfg.Outer != nil && spec.Addr.IsValid() && !spec.Addr.IsUnspecified() {
-			sock, err = carrier.NewSocket(conn, net.UDPAddrFromAddrPort(cfg.Server), cfg.Key, cfg.Session, *cfg.Outer, uplink.Control(spec))
+		if live && cfg.Outer != nil && spec.Virtual == "" && spec.Addr.IsValid() && !spec.Addr.IsUnspecified() {
+			sock, err = carrier.NewSocket(udpOf(conn), net.UDPAddrFromAddrPort(cfg.Server), cfg.Key, cfg.Session, *cfg.Outer, uplink.Control(spec))
 			if err != nil {
 				c.closeConns()
 				return nil, fmt.Errorf("uplink %d carrier: %w", i, err)
 			}
 		}
 		c.socks = append(c.socks, sock)
-		if cfg.ECN && sock == nil {
-			if err := enableECNReceive(conn); err != nil {
+		if cfg.ECN && sock == nil && udpOf(conn) != nil {
+			if err := enableECNReceive(udpOf(conn)); err != nil {
 				c.closeConns()
 				return nil, fmt.Errorf("uplink %d ECN receive metadata: %w", i, err)
 			}
@@ -307,6 +311,34 @@ func New(cfg Config) (*Client, error) {
 	}
 	c.adopt(st)
 	return c, nil
+}
+
+// udpOf returns the kernel UDP socket behind an uplink, or nil when the uplink
+// is a userspace one (PPPoE). ECN/DSCP marking, sendmmsg batching and the
+// stream carrier need the kernel socket and are skipped for userspace lines.
+func udpOf(conn uplink.Conn) *net.UDPConn {
+	u, _ := conn.(*net.UDPConn)
+	return u
+}
+
+func udpConns(conns []uplink.Conn) []*net.UDPConn {
+	out := make([]*net.UDPConn, len(conns))
+	for i, conn := range conns {
+		out[i] = udpOf(conn)
+	}
+	return out
+}
+
+// openUplink opens a spec: a kernel socket, or a userspace line named by
+// spec.Virtual through Config.OpenVirtual.
+func (c *Client) openUplink(spec uplink.Spec) (uplink.Conn, error) {
+	if spec.Virtual != "" {
+		if c.cfg.OpenVirtual == nil {
+			return nil, fmt.Errorf("%w: uplink %q is a userspace line but no OpenVirtual is configured", ErrConfig, spec.Virtual)
+		}
+		return c.cfg.OpenVirtual(spec.Virtual)
+	}
+	return uplink.OpenConn(spec)
 }
 
 func (c *Client) closeConns() {
@@ -388,10 +420,10 @@ func (c *Client) write(d bond.Datagram) error {
 		return err
 	}
 	if d.Local < len(c.ecnConns) && c.ecnConns[d.Local] {
-		return writeUDPWithECN(c.conns[d.Local], d.Frame, d.Endpoint, d.TrafficClass)
+		return writeUDPWithECN(udpOf(c.conns[d.Local]), d.Frame, d.Endpoint, d.TrafficClass)
 	}
-	if dscp := d.TrafficClass & 0xfc; dscp != 0 {
-		return writeUDPWithDSCP(c.conns[d.Local], d.Frame, d.Endpoint, dscp)
+	if dscp := d.TrafficClass & 0xfc; dscp != 0 && udpOf(c.conns[d.Local]) != nil {
+		return writeUDPWithDSCP(udpOf(c.conns[d.Local]), d.Frame, d.Endpoint, dscp)
 	}
 	if c.batch != nil {
 		if queued, err := c.batch.add(d.Local, d.Frame, d.Endpoint); queued || err != nil {
@@ -437,7 +469,7 @@ func (c *Client) Run(ctx context.Context) error {
 	lastSnap := time.Time{}
 	var lastHouse time.Time
 	if c.cfg.SendBatch {
-		c.batch = newSendBatcher(c.conns)
+		c.batch = newSendBatcher(udpConns(c.conns))
 	}
 	// Delivery runs on its own goroutine: handing a packet to the application
 	// side can block (a full pipe to the netstack), and the loop must keep
@@ -732,7 +764,7 @@ func (c *Client) SetPathHint(uplink int, degraded bool, ttl time.Duration, reaso
 
 // startReader forwards what one uplink receives into the loop. It ends when
 // its socket is closed (including when the slot is rebound).
-func (c *Client) startReader(ctx context.Context, i int, conn *net.UDPConn, sock *carrier.Socket) {
+func (c *Client) startReader(ctx context.Context, i int, conn uplink.Conn, sock *carrier.Socket) {
 	if sock != nil {
 		go func() {
 			for {
@@ -757,7 +789,7 @@ func (c *Client) startReader(ctx context.Context, i int, conn *net.UDPConn, sock
 		buf := make([]byte, 65536)
 		if i < len(c.ecnConns) && c.ecnConns[i] {
 			for {
-				n, from, ecn, hasECN, err := readUDPWithECN(conn, buf)
+				n, from, ecn, hasECN, err := readUDPWithECN(udpOf(conn), buf)
 				if err != nil {
 					return
 				}
@@ -903,26 +935,26 @@ func (c *Client) doRebind(req rebindRequest) rebindResult {
 			continue
 		}
 		live := req.avail[i]
-		var conn *net.UDPConn
+		var conn uplink.Conn
 		var sock *carrier.Socket
 		ecnEnabled := false
 		if live {
 			var err error
 			dfSpec := spec
 			dfSpec.DontFragment = c.cfg.Discover
-			if conn, err = uplink.Open(dfSpec); err != nil {
+			if conn, err = c.openUplink(dfSpec); err != nil {
 				res.errs = append(res.errs, RebindError{i, err.Error()})
 				live = false
-			} else if c.cfg.Outer != nil && spec.Addr.IsValid() && !spec.Addr.IsUnspecified() {
-				if sock, err = carrier.NewSocket(conn, net.UDPAddrFromAddrPort(c.serverAddr()), c.cfg.Key, c.cfg.Session, *c.cfg.Outer, uplink.Control(spec)); err != nil {
+			} else if c.cfg.Outer != nil && spec.Virtual == "" && spec.Addr.IsValid() && !spec.Addr.IsUnspecified() {
+				if sock, err = carrier.NewSocket(udpOf(conn), net.UDPAddrFromAddrPort(c.serverAddr()), c.cfg.Key, c.cfg.Session, *c.cfg.Outer, uplink.Control(spec)); err != nil {
 					conn.Close()
 					res.errs = append(res.errs, RebindError{i, err.Error()})
 					live = false
 				}
 			}
-			if live && c.cfg.ECN && sock == nil {
+			if live && c.cfg.ECN && sock == nil && udpOf(conn) != nil {
 				var err error
-				if err = enableECNReceive(conn); err != nil {
+				if err = enableECNReceive(udpOf(conn)); err != nil {
 					conn.Close()
 					res.errs = append(res.errs, RebindError{i, err.Error()})
 					live = false
@@ -933,7 +965,7 @@ func (c *Client) doRebind(req rebindRequest) rebindResult {
 		}
 		if !live {
 			var err error
-			if conn, err = uplink.Open(uplink.Spec{Addr: netip.MustParseAddr("127.0.0.1")}); err != nil {
+			if conn, err = uplink.OpenConn(uplink.Spec{Addr: netip.MustParseAddr("127.0.0.1")}); err != nil {
 				res.err = err
 				return res
 			}
@@ -943,7 +975,7 @@ func (c *Client) doRebind(req rebindRequest) rebindResult {
 		c.conns[i], c.socks[i], c.specs[i], c.avail[i] = conn, sock, spec, live
 		c.ecnConns[i] = ecnEnabled
 		if c.batch != nil {
-			c.batch.rebind(i, conn)
+			c.batch.rebind(i, udpOf(conn))
 		}
 		c.lastRec[i] = time.Time{}
 		if err := c.recv.RebindClientPath(i, now, !live); err != nil {

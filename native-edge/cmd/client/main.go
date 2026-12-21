@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"gamebond.local/nativeedge/launcher"
@@ -36,6 +37,7 @@ import (
 	"gamebond.local/nativeedge/hotspot"
 	"gamebond.local/nativeedge/lan"
 	"gamebond.local/nativeedge/linkpolicy"
+	"gamebond.local/nativeedge/pppoeline"
 	"gamebond.local/nativeedge/procjob"
 	"gamebond.local/nativeedge/publicip"
 	"gamebond.local/nativeedge/segstate"
@@ -71,8 +73,8 @@ type fileConfig struct {
 	ExitLastResort     []string                     `json:"exit_last_resort"`
 	LANHostProxies     []lanHostProxy               `json:"lan_host_proxies"`
 	NATFullConeUDP     *bool                        `json:"nat_full_cone_udp"` // endpoint-independent UDP through the client NAT; default on, matching the exit
-	CoDel              bool                         `json:"codel"` // ignored: CoDel was removed; kept so existing configs load
-	Protection         string                       `json:"protection"` // ignored: every packet is always duplicated
+	CoDel              bool                         `json:"codel"`             // ignored: CoDel was removed; kept so existing configs load
+	Protection         string                       `json:"protection"`        // ignored: every packet is always duplicated
 	ParityRowsMin      int                          `json:"parity_rows_min"`
 	ParityRowsMax      int                          `json:"parity_rows_max"`
 	LinkPolicies       map[string]linkpolicy.Policy `json:"link_policies"` // keyed by interface index, as in Python
@@ -110,6 +112,7 @@ type fileConfig struct {
 	SLOProbe           bool                         `json:"slo_probe"`       // in-tunnel echo probe: measured loss and SLOs
 	SLOProbeMS         int                          `json:"slo_probe_ms"`    // probe interval, default 1000
 	SLOTarget          string                       `json:"slo_target"`      // tunnel address of the server, default 10.77.0.1
+	PPPoELines         []pppoeline.Line             `json:"pppoe_lines"`     // userspace PPPoE sessions that replace the kernel socket of an uplink slot
 	MetricsAddr        string                       `json:"metrics_addr"`    // loopback host:port for Prometheus, empty = off
 }
 
@@ -151,7 +154,17 @@ func load(path string) (fileConfig, []uplink.Spec, netip.AddrPort, error) {
 				spec.InterfaceIndex = idx
 			}
 		}
+		for _, pl := range c.PPPoELines {
+			if pl.Slot == i {
+				spec = uplink.Spec{Virtual: pppoeline.ID(i), Buffer: spec.Buffer}
+			}
+		}
 		specs = append(specs, spec)
+	}
+	for _, pl := range c.PPPoELines {
+		if err := pl.Validate(len(specs)); err != nil {
+			return c, nil, netip.AddrPort{}, err
+		}
 	}
 	if len(c.LocalNetworks) > 0 || len(c.StaticRoutes) > 0 {
 		clientIP, err := netip.ParseAddr(c.ClientTunnelIP)
@@ -501,7 +514,12 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 		for _, d := range lanMgr.devices {
 			if d.UDPDirect && len(specs) > 0 {
 				spec := specs[0]
-				lanMgr.direct = newDirectUDP(func() (*net.UDPConn, error) { return uplink.Open(spec) }, lanMgr.dispatch)
+				lanMgr.direct = newDirectUDP(func() (*net.UDPConn, error) {
+					if spec.Virtual != "" {
+						return nil, errors.New("udp_direct cannot use a PPPoE line (uplink 0); put a kernel-socket line in slot 0")
+					}
+					return uplink.Open(spec)
+				}, lanMgr.dispatch)
 				break
 			}
 		}
@@ -600,6 +618,13 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 	if err != nil {
 		return err
 	}
+	var pppoeMgr *pppoeline.Manager
+	if len(cfg.PPPoELines) > 0 {
+		if pppoeMgr, err = pppoeline.Start(ctx, cfg.PPPoELines, pppoeline.OpenFrameIO, func(f string, a ...any) { fmt.Fprintf(logOut, f+"\n", a...) }); err != nil {
+			return err
+		}
+		available = overlayPPPoE(pppoeMgr, cfg.PPPoELines, available, len(specs))
+	}
 	l2cfg, l2err := parseL2Bridge(cfg.L2Bridge)
 	if l2err != nil {
 		return l2err
@@ -629,7 +654,7 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 					fmt.Fprintln(logOut, "gVisor gateway provisioning rejected:", err)
 				}
 			}
-		}, Key: key, Session: session, Server: peer, Uplinks: specs, Available: available,
+		}, Key: key, Session: session, Server: peer, Uplinks: specs, Available: available, OpenVirtual: pppoeOpen(pppoeMgr),
 		MTU: clientMTU, Discover: cfg.PathMTU, Failover: cfg.FailoverReplay, FlowPinning: cfg.FlowPinning, StripeAbove: cfg.StripeAbove, FastLaneAbove: cfg.FastLaneAbove, ParityRowsMin: cfg.ParityRowsMin, ParityRowsMax: cfg.ParityRowsMax,
 		InitialMbps: max(cfg.InitialMbps, 1), MaxMbps: max(cfg.MaxMbps, 100), Deliver: routed.Deliver, Outer: outer, QoS: &qosSettings, LossTracking: cfg.LossTracking, LabMode: cfg.LabMode, CompactFrames: cfg.CompactFrames, DelayControl: cfg.DelayControl, StrictDuplication: cfg.StrictDuplication, EvidenceHold: cfg.EvidenceHold, PolicySeed: cfg.PolicySeed, HousekeepingInterval: time.Duration(cfg.HousekeepingMicros) * time.Microsecond, SendBatch: cfg.SendBatch, RepairFastDup: cfg.RepairFastDup, ShortStriped: cfg.ShortStriped}
 	c, err := client.New(clientCfg)
@@ -806,7 +831,9 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 		go startDriverHealth(ctx, c, ids)
 	}
 	go func() { errs <- c.Run(ctx) }()
-	startHangWatch(ctx, filepath.Join(*rootFlag, ".runtime"), func() time.Time { return watchBeat(c.LoopBeat(), olderNonZero(c.DeliverBeat(), bridge.Out.WriteBeat())) },
+	startHangWatch(ctx, filepath.Join(*rootFlag, ".runtime"), func() time.Time {
+		return watchBeat(c.LoopBeat(), olderNonZero(c.DeliverBeat(), bridge.Out.WriteBeat()))
+	},
 		func(f string, a ...any) { fmt.Fprintf(logOut, f+"\n", a...) }, spawnRecovery, os.Exit)
 	startDishWatch(ctx, cfg.Dish, c)
 	startDishGrid(ctx, cfg.Dish, c)
@@ -815,7 +842,16 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 	linePublicIP.SetSpecs(specs, available)
 	publicIPs.Store(linePublicIP)
 	go linePublicIP.Run(ctx)
+	var lastMu sync.Mutex
+	lastSpecs, lastAvail := append([]uplink.Spec(nil), specs...), append([]bool(nil), available...)
+	var rawUpdate func(sp []uplink.Spec, avail []bool) error
 	updateAdapters := func(sp []uplink.Spec, avail []bool) error {
+		lastMu.Lock()
+		lastSpecs, lastAvail = append([]uplink.Spec(nil), sp...), append([]bool(nil), avail...)
+		lastMu.Unlock()
+		return rawUpdate(sp, overlayPPPoE(pppoeMgr, cfg.PPPoELines, append([]bool(nil), avail...), len(sp)))
+	}
+	rawUpdate = func(sp []uplink.Spec, avail []bool) error {
 		linePublicIP.SetSpecs(sp, avail)
 		failed, err := c.UpdateUplinks(sp, avail)
 		for _, f := range failed {
@@ -827,6 +863,24 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 		return err
 	}
 	onAdapterError := func(err error) { fmt.Fprintln(logOut, "adapter update failed:", err) }
+	if pppoeMgr != nil {
+		// A PPPoE session coming up or going down parks or revives its slot like an adapter would.
+		go func() {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-pppoeMgr.Changes():
+					lastMu.Lock()
+					sp, av := append([]uplink.Spec(nil), lastSpecs...), append([]bool(nil), lastAvail...)
+					lastMu.Unlock()
+					if err := updateAdapters(sp, av); err != nil {
+						onAdapterError(err)
+					}
+				}
+			}
+		}()
+	}
 	if useInventory {
 		go adapterwatch.RunInventory(ctx, 2*time.Second, slots, uplink.Adapters, uplink.InterfaceFor, updateAdapters, onAdapterError)
 	} else {

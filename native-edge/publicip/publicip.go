@@ -156,6 +156,9 @@ func (p *Prober) lookup(ctx context.Context, spec uplink.Spec) (netip.Addr, erro
 	if p.fetch != nil {
 		return p.fetch(ctx, spec)
 	}
+	if spec.Virtual != "" {
+		return netip.Addr{}, fmt.Errorf("no public-IP probe on a PPPoE line (see the session address in pppoe status)")
+	}
 	timeout := p.Timeout
 	if timeout <= 0 {
 		timeout = 6 * time.Second

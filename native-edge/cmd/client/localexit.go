@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -128,6 +129,9 @@ func newLocalExit(c *localExitConfig, spec uplink.Spec) (*localExit, error) {
 		r := x.rules.Load()
 		if r.sites != nil && network == "udp" && dst.Port() == 53 && r.lan.Contains(dst.Addr()) {
 			dst = r.resolver // a matching name asked of the virtual gateway is asked of the local resolver instead
+		}
+		if x.spec.Load().Virtual != "" {
+			return nil, errors.New("local exit cannot use a PPPoE line: pick a kernel-socket uplink")
 		}
 		// The adapter pin selects the line; the configured bind address can be stale after a DHCP change.
 		d := &net.Dialer{Control: uplink.Control(*x.spec.Load())}

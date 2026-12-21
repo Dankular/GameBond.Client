@@ -29,6 +29,10 @@ type Spec struct {
 	// effort like Python's _enable_df: a platform that refuses it still opens;
 	// DFEnforced reports whether it took effect.
 	DontFragment bool
+	// Virtual, when non-empty, names a userspace line (for example a PPPoE
+	// session) that the client opens through client.Config.OpenVirtual instead
+	// of a kernel socket. It is a plain string so Spec stays comparable.
+	Virtual string
 }
 
 var ErrUnsupported = errors.New("uplink: adapter pinning is not supported on this platform")
@@ -96,8 +100,16 @@ func Control(s Spec) func(network, address string, c syscall.RawConn) error {
 	}
 }
 
-// DFEnforced reports whether the socket has the don't-fragment option set.
-func DFEnforced(c *net.UDPConn) bool {
+// DFEnforced reports whether the uplink sends with don't-fragment set. A
+// userspace socket reports it through an optional DFEnforced() bool method.
+func DFEnforced(conn Conn) bool {
+	if d, ok := conn.(interface{ DFEnforced() bool }); ok {
+		return d.DFEnforced()
+	}
+	c, ok := conn.(*net.UDPConn)
+	if !ok || c == nil {
+		return false
+	}
 	raw, err := c.SyscallConn()
 	if err != nil {
 		return false

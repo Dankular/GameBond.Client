@@ -999,10 +999,10 @@ func (c *Client) writeStandby(d bond.Datagram) error {
 		return fmt.Errorf("client: standby exits cannot use carrier uplink %d", d.Local)
 	}
 	if d.Local < len(c.ecnConns) && c.ecnConns[d.Local] {
-		return writeUDPWithECN(c.conns[d.Local], d.Frame, d.Endpoint, d.TrafficClass)
+		return writeUDPWithECN(udpOf(c.conns[d.Local]), d.Frame, d.Endpoint, d.TrafficClass)
 	}
-	if dscp := d.TrafficClass & 0xfc; dscp != 0 {
-		return writeUDPWithDSCP(c.conns[d.Local], d.Frame, d.Endpoint, dscp)
+	if dscp := d.TrafficClass & 0xfc; dscp != 0 && udpOf(c.conns[d.Local]) != nil {
+		return writeUDPWithDSCP(udpOf(c.conns[d.Local]), d.Frame, d.Endpoint, dscp)
 	}
 	_, err := c.conns[d.Local].WriteToUDPAddrPort(d.Frame, d.Endpoint)
 	return err

@@ -28,7 +28,7 @@ beyond glue, N/A = out of scope.
 |---|---|---|
 | Interfaces, zones (lan/wan) | NICs app/bond/lan, segments, VLANs (`vlans[].gateway`) | HAVE |
 | Static IP per interface, MTU | NIC addresses, MTU | GVIS |
-| WAN DHCP/PPPoE client | The WAN is the bond; physical uplinks are Windows adapters | N/A |
+| WAN DHCP/PPPoE client | Per-line userspace PPPoE client (`docs/pppoe.md`); DHCP on a line is still the OS's | PPPoE HAVE (Linux tested over lo, Windows unverified), DHCP N/A |
 | Static routes, metrics | route table (`SetRouteTable`) | GVIS (needs real metric/order model) |
 | Policy routing, mwan3 failover/balance | Bond link policy, per-flow steering, multi-exit failover | HAVE core, BUILD rules UI (we exceed mwan3) |
 | VLANs / bridges | L2 bridge with VLAN, QinQ handling | HAVE |
