@@ -2,6 +2,8 @@ github.com/Dankular/GameBond.Core v0.1.43-0.20261129205019-6cd98b6d16cd h1:5pVc7
 github.com/Dankular/GameBond.Core v0.1.43-0.20261129205019-6cd98b6d16cd/go.mod h1:r5Z9FqwRuaKd2HqHYzgYQyuaBkKbyIuW+AaybWX9L4w=
 github.com/Dankular/GameBond.Core v0.1.43-0.20261221201703-228575bbfea3 h1:TkWu2RjmayFc/emAjIsqSYmIAhTQa3s7CKexTzK890g=
 github.com/Dankular/GameBond.Core v0.1.43-0.20261221201703-228575bbfea3/go.mod h1:r5Z9FqwRuaKd2HqHYzgYQyuaBkKbyIuW+AaybWX9L4w=
+github.com/Dankular/GameBond.Core v0.1.43-0.20261221202817-22ddcb32d1bd h1:iKkNm/KzyPDRka9DquVL0HEujfddUCnWTFybCmDKpog=
+github.com/Dankular/GameBond.Core v0.1.43-0.20261221202817-22ddcb32d1bd/go.mod h1:r5Z9FqwRuaKd2HqHYzgYQyuaBkKbyIuW+AaybWX9L4w=
 github.com/dustin/go-humanize v1.1.0 h1:dbKTrvD0klcbBV/h4AWJdMuZogJACoMlvWIWZ5b2xWg=
 github.com/dustin/go-humanize v1.1.0/go.mod h1:hc1CvRkJMsgxqjmjMQF3QNRAZBwY8AXBAzKYoSX9sFI=
 github.com/ebitengine/purego v0.11.2 h1:WWiTx8rD8zYdOwSj8O/NiNbsOvSAgJMTlyV1XlbUSeU=
