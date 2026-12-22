@@ -39,6 +39,9 @@ type Watcher struct {
 	snap  Snapshot
 }
 
+// retryWhileDown is how often an unreachable HomeNet is retried.
+const retryWhileDown = 2 * time.Second
+
 func NewWatcher(c *Client, every time.Duration) *Watcher {
 	if every <= 0 {
 		every = 30 * time.Second
@@ -57,14 +60,16 @@ func (w *Watcher) Snapshot() Snapshot {
 
 // Run polls until ctx ends.
 func (w *Watcher) Run(ctx context.Context) {
-	t := time.NewTicker(w.every)
-	defer t.Stop()
 	for {
 		w.poll(ctx)
+		wait := w.every
+		if !w.Snapshot().Up && wait > retryWhileDown {
+			wait = retryWhileDown // HomeNet is on its way up with the client: look again soon, not in half a minute
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.C:
+		case <-time.After(wait):
 		}
 	}
 }

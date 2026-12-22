@@ -69,7 +69,7 @@ const noteEl=t=>{const n=el('div','',t);n.style.cssText='color:var(--mut);font-s
 async function loadHome(){
 const wrap=el('div');wrap.append(el('div','sec','Home network'));
 let ov=null,devs=[],svc=null,cl=null;
-try{[ov,devs]=await Promise.all([hn('overview'),hn('devices')])}catch(e){wrap.append(noteEl('HomeNet is not running, so routers, the dish and end devices are not shown. Start it with HomeNet\\scripts\\start-api.ps1.'))}
+try{[ov,devs]=await Promise.all([hn('overview'),hn('devices')])}catch(e){wrap.append(noteEl('Home network is starting up with the client. Routers, the dish and end devices appear here in a moment.'));setTimeout(()=>{if(panel.classList.contains('open'))loadHome()},3000)}
 try{svc=await hn('service-map')}catch(e){}
 if(ov){
 const al=(ov.active_alerts||[]);const t=el('div','tiles');

@@ -38,7 +38,7 @@ func DefaultConfig(root string) Config {
 }
 
 // ErrDown is returned when HomeNet cannot be reached or refuses the call; the text says what to do.
-var ErrDown = errors.New("HomeNet is not reachable on 127.0.0.1:8081; start it with HomeNet\\scripts\\start-api.ps1")
+var ErrDown = errors.New("HomeNet is not reachable on 127.0.0.1:8081 (it starts and stops with the GameBond client)")
 
 type Client struct {
 	cfg  Config

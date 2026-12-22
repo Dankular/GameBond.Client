@@ -74,7 +74,9 @@ func (h *assistantHost) superviseHomeNet(ctx context.Context, sample func() map[
 			conn.Close()
 			return true
 		},
-		Log: logf,
+		Log:   logf,
+		Tick:  time.Second,
+		Grace: time.Second, // HomeNet copes with forwards that are a moment late; being up with the client matters more
 		Start: func() (homenet.Proc, error) {
 			py, err := findPython()
 			if err != nil {
