@@ -155,3 +155,28 @@ func TestAServiceThatIsNotFoundIsNotProbedAgainForEveryRequest(t *testing.T) {
 		t.Fatal("after the retry interval it looks again")
 	}
 }
+
+func TestAMissIsRetriedSoonerWhenNewAddressesAppear(t *testing.T) {
+	fn := &fakeNet{pages: map[string]string{}}
+	now := time.Unix(1_800_000_000, 0)
+	cands := []Candidate{cand("10.9.0.1", "", ViaHost, "")}
+	m := New(Env{Candidates: func() []Candidate { return cands }, Dial: fn.dial, Now: func() time.Time { return now }}, HomeNetRoles())
+	m.Resolve(context.Background(), "wr3602be")
+	before := fn.dials
+	now = now.Add(5 * time.Second)
+	m.Resolve(context.Background(), "wr3602be")
+	if fn.dials != before {
+		t.Fatal("same addresses: no new search")
+	}
+	cands = append(cands, cand("10.9.0.7", "", ViaLAN, ""))
+	now = now.Add(5 * time.Second)
+	m.Resolve(context.Background(), "wr3602be")
+	if fn.dials != before {
+		t.Fatal("new addresses but less than 20 s since the miss: still no search")
+	}
+	now = now.Add(20 * time.Second)
+	m.Resolve(context.Background(), "wr3602be")
+	if fn.dials <= before {
+		t.Fatal("new addresses and 20 s on: look again")
+	}
+}

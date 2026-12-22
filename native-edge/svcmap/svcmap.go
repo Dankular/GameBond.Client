@@ -101,6 +101,7 @@ type Map struct {
 	missing  map[string]string // role -> why it was not found, the last time
 	flight   map[string]chan struct{}
 	missedAt map[string]time.Time // role -> when a search last came up empty
+	missSig  map[string]int       // role -> how many candidate addresses there were then
 	OnChange func(Snapshot)
 }
 
@@ -108,14 +109,16 @@ func New(env Env, roles []Role) *Map {
 	if env.Now == nil {
 		env.Now = time.Now
 	}
-	return &Map{env: env, roles: roles, found: map[string]Target{}, missing: map[string]string{}, flight: map[string]chan struct{}{}, missedAt: map[string]time.Time{}}
+	return &Map{env: env, roles: roles, found: map[string]Target{}, missing: map[string]string{}, flight: map[string]chan struct{}{}, missedAt: map[string]time.Time{}, missSig: map[string]int{}}
 }
 
 const (
 	freshFor = 60 * time.Second
 	// missRetry is how long a failed search is trusted. Every forwarded connection asks, so without it each request to a
 	// service that is not found would probe every candidate address again, which small router web servers do not survive.
-	missRetry     = 3 * time.Minute
+	missRetry = 3 * time.Minute
+	// missRecheck is the shortest wait before a miss is looked at again when new addresses have appeared since.
+	missRecheck   = 20 * time.Second
 	probeTimeout  = 1500 * time.Millisecond
 	maxCandidates = 48
 	concurrency   = 8
@@ -142,9 +145,13 @@ func (m *Map) Resolve(ctx context.Context, name string) (Target, error) {
 		m.mu.Unlock()
 		return t, nil
 	}
-	if at, ok := m.missedAt[name]; ok && m.env.Now().Sub(at) < missRetry {
-		m.mu.Unlock()
-		return m.cached(name)
+	if at, ok := m.missedAt[name]; ok {
+		age := m.env.Now().Sub(at)
+		grown := age >= missRecheck && len(m.env.Candidates()) != m.missSig[name]
+		if age < missRetry && !grown {
+			m.mu.Unlock()
+			return m.cached(name)
+		}
 	}
 	if ch, busy := m.flight[name]; busy {
 		m.mu.Unlock()
@@ -166,6 +173,7 @@ func (m *Map) Resolve(ctx context.Context, name string) (Target, error) {
 		delete(m.missedAt, name)
 	} else {
 		m.missedAt[name] = m.env.Now()
+		m.missSig[name] = len(m.env.Candidates())
 	}
 	delete(m.flight, name)
 	close(ch)

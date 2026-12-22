@@ -42,8 +42,8 @@ func TestJoinLinesUpByHardwareAddressAndSaysWhatOneSideLacks(t *testing.T) {
 	if p := find("be:67:f8:f3:5a:3e"); p.HomeNet || p.Mismatch == "" {
 		t.Fatal("a device only GameBond sees is said so:", p)
 	}
-	if p := find("b4:2e:99:64:d2:3f"); p.GameBond || p.Mismatch == "" || p.Name != "DAN-PC" {
-		t.Fatal("a device only HomeNet sees is said so:", p)
+	if p := find("b4:2e:99:64:d2:3f"); p.GameBond || p.Mismatch != "" || p.Note == "" || p.Name != "DAN-PC" {
+		t.Fatal("a device only HomeNet sees is on another network, said so but not flagged as a gap:", p)
 	}
 	if p := find("0e:1b:59:a4:f1:00"); p.NameFrom != "generic" {
 		t.Fatal("two generic names stay generic and honest:", p)

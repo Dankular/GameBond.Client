@@ -37,6 +37,7 @@ type Row struct {
 	GameBond    bool   `json:"in_gamebond"`
 	HomeNet     bool   `json:"in_homenet"`
 	Mismatch    string `json:"mismatch,omitempty"` // plain words when only one side knows it
+	Note        string `json:"note,omitempty"`
 	BytesDown   any    `json:"bytes_down,omitempty"`
 	BytesUp     any    `json:"bytes_up,omitempty"`
 	Attention   string `json:"attention,omitempty"`
@@ -44,6 +45,16 @@ type Row struct {
 }
 
 var roleToHomeNet = map[string]string{"archer": "ax73", "wr3602be": "wr3602be", "devolo": "devolo", "dish": "starlink"}
+
+// macTail is the middle of a hardware address (octets 2 to 5). A unit with several radios gives each its own address but
+// they share these, which is how the devolo's 2.4 GHz, 5 GHz and LAN addresses are recognised as one box.
+func macTail(m string) string {
+	p := strings.Split(normMAC(m), ":")
+	if len(p) != 6 {
+		return ""
+	}
+	return strings.Join(p[1:5], ":")
+}
 
 func normMAC(m string) string { return strings.ToLower(strings.TrimSpace(m)) }
 
@@ -134,6 +145,25 @@ func Join(gb []map[string]any, clients []EndDevice, infra []Device, svc []Servic
 			}
 		}
 	}
+	for _, s := range svc {
+		base := macTail(s.MAC)
+		if base == "" {
+			continue
+		}
+		var host *Row
+		for _, r := range rows {
+			if r.Infra && r.Role == s.Role {
+				host = r
+			}
+		}
+		for _, r := range rows {
+			if host != nil && r != host && !r.Infra && macTail(r.MAC) == base {
+				r.Infra, r.Role, r.HomeNet = true, s.Role+" radio", true
+				r.Name, r.NameFrom = host.Name, host.NameFrom
+				r.State = host.State
+			}
+		}
+	}
 	for _, d := range infra { // infrastructure with no hardware address on the client's side (dish, workstation NIC, light)
 		if used[d.ID] {
 			continue
@@ -153,8 +183,8 @@ func Join(gb []map[string]any, clients []EndDevice, infra []Device, svc []Servic
 		switch {
 		case r.GameBond && !r.HomeNet && !r.Infra:
 			r.Mismatch = "GameBond sees it on the LAN; HomeNet does not list it (it is not behind a router HomeNet polls)"
-		case r.HomeNet && !r.GameBond && r.State == "online" && r.MAC != "" && !r.Infra:
-			r.Mismatch = "HomeNet says it is online; GameBond has not seen it on the bridged LAN"
+		case r.HomeNet && !r.GameBond && !r.Infra:
+			r.Note = "on another network than the bridged LAN (for example this PC's own)"
 		}
 		out = append(out, *r)
 	}

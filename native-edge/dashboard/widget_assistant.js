@@ -75,6 +75,7 @@ const bits=[r.ip,r.vendor].filter(Boolean).join(' \u00b7 ');row.append(i,who,el(
 row.title=(r.mac?'MAC '+r.mac+'\n':'')+'GameBond: '+(r.in_gamebond?'sees it':'does not see it')+'\nHomeNet: '+(r.in_homenet?'knows it':'does not list it')+(r.name_from?'\nName from '+r.name_from:'');
 box.append(row);
 if(r.notes){const n=el('div','',r.notes);n.style.cssText='color:var(--mut);font-size:11px;padding:0 0 2px 18px';box.append(n)}
+if(r.note){const n=el('div','',r.note);n.style.cssText='color:var(--mut);font-size:11px;padding:0 0 2px 18px';box.append(n)}
 if(r.mismatch){const n=el('div','',r.mismatch);n.style.cssText='color:'+COL.warn+';font-size:11px;padding:0 0 2px 18px';box.append(n)}}
 return box}
 async function loadHome(){
