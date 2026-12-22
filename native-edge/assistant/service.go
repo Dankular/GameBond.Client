@@ -9,6 +9,7 @@ import (
 
 	"gamebond.local/nativeedge/mcpserver"
 	"gamebond.local/nativeedge/netstate"
+	"gamebond.local/nativeedge/sensors"
 )
 
 // Completer is the model call; the real one is *LLM, tests use a fake.
@@ -92,6 +93,7 @@ type Options struct {
 	// Brief, BriefText and Series come from the data side: the sidebar summary, its compact form for the model, and a metric
 	// series for charts. Any may be nil.
 	Brief     func() map[string]any
+	Sensors   *sensors.Manager // evidence board, insight rules and sub-agent scopes
 	BriefText func() string
 	Series    func(metric string, minutes int) ([][3]float64, error)
 	Now       func() time.Time
@@ -118,6 +120,8 @@ type Service struct {
 	jobs      chan job
 	closed    chan struct{}
 
+	sensors   *sensors.Manager
+	running   map[uint64]string // investigations being checked right now
 	brief     func() map[string]any
 	briefText func() string
 	series    func(metric string, minutes int) ([][3]float64, error)
@@ -132,7 +136,7 @@ type job struct {
 // New returns a service. Call Run to start reacting to events.
 func New(o Options) *Service {
 	s := &Service{mcp: o.MCP, engine: o.Engine, cfg: o.Config, hub: newHub(), now: o.Now, minGap: o.MinGap,
-		brief: o.Brief, briefText: o.BriefText, series: o.Series, newLLM: o.NewLLM, jobs: make(chan job, 16), closed: make(chan struct{})}
+		sensors: o.Sensors, brief: o.Brief, briefText: o.BriefText, series: o.Series, newLLM: o.NewLLM, jobs: make(chan job, 16), closed: make(chan struct{})}
 	if s.now == nil {
 		s.now = time.Now
 	}
@@ -184,7 +188,9 @@ type Status struct {
 	Proactive bool       `json:"proactive"`
 	Redact    bool       `json:"redact_macs"`
 	Followups []Followup `json:"followups"`
-	LastPost  uint64     `json:"last_post"`
+	// Investigating are the chips: what is being looked into and when it is next checked.
+	Investigating []Chip `json:"investigating"`
+	LastPost      uint64 `json:"last_post"`
 }
 
 // Status reports readiness without revealing the key.
@@ -197,7 +203,7 @@ func (s *Service) Status() Status {
 	if i := strings.Index(host, "/"); i >= 0 {
 		host = host[:i]
 	}
-	st := Status{Ready: cfg.Ready(), Problem: cfg.Problem, Model: cfg.Model, Gateway: host, Proactive: s.isProactive(cfg), Redact: cfg.Redact, Followups: s.sched.Pending()}
+	st := Status{Ready: cfg.Ready(), Problem: cfg.Problem, Model: cfg.Model, Gateway: host, Proactive: s.isProactive(cfg), Redact: cfg.Redact, Followups: s.sched.Pending(), Investigating: s.chips()}
 	s.hub.mu.Lock()
 	st.LastPost = s.hub.next
 	s.hub.mu.Unlock()
@@ -263,6 +269,7 @@ func (s *Service) Run(ctx context.Context) {
 			return
 		case <-tick.C:
 			s.queueDue("", -1)
+			s.postInsights()
 		case n := <-notices:
 			s.onNotice(n)
 		}
@@ -356,21 +363,13 @@ func (s *Service) runJob(ctx context.Context, j job) {
 		prompt string
 		rc     runContext
 		title  string
-		kind   = "analysis"
 		inc    uint64
 	)
-	switch {
-	case j.followup != nil:
-		f := *j.followup
-		earlier := ""
-		if f.IncidentID != 0 {
-			if in := s.engine.Incident(f.IncidentID); in != nil {
-				earlier = in.Analysis
-			}
-		}
-		prompt, rc, kind = FollowupPrompt(f, earlier), runContext{depth: f.Depth, incident: f.IncidentID}, "followup"
-		title, inc = fmt.Sprintf("Follow-up #%d", f.ID), f.IncidentID
-	default:
+	if j.followup != nil {
+		s.runFollowup(ctx, cfg, *j.followup)
+		return
+	}
+	{
 		if !s.sched.Spend() {
 			s.hub.Publish(Post{Kind: "notice", Title: "Analysis skipped", Text: fmt.Sprintf("incident %d was not analysed: the automatic budget of %d runs an hour is used up. Ask in the chat if you want it looked at.", j.incident.ID, MaxAutoRunsPerHour)})
 			return
@@ -408,6 +407,148 @@ func (s *Service) runJob(ctx context.Context, j job) {
 			s.engine.SetAnalysis(inc, t, s.now())
 		}
 	}
-	s.hub.Publish(Post{Kind: kind, Title: title, Text: text, IncidentID: inc})
+	s.hub.Publish(Post{Kind: "analysis", Title: title, Text: text, IncidentID: inc})
 	s.remember(title, text)
+}
+
+// runFollowup carries out one check of an open investigation. It is work between the orchestrator and its sensors: the
+// user sees a chip while the investigation is open and a card only when there is a decision (resolved, worse, or out of
+// checks still unresolved).
+func (s *Service) runFollowup(ctx context.Context, cfg Config, f Followup) {
+	title := f.Title
+	if title == "" {
+		title = "Investigation"
+	}
+	s.setRunning(f.Root, title, true)
+	defer s.setRunning(f.Root, title, false)
+	earlier := ""
+	if f.IncidentID != 0 {
+		if in := s.engine.Incident(f.IncidentID); in != nil {
+			earlier = in.Analysis
+		}
+	}
+	s.runMu.Lock()
+	defer s.runMu.Unlock()
+	rctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	_, text, err := s.runAgent(rctx, cfg, []Message{{Role: "user", Content: FollowupPrompt(f, earlier)}}, runContext{depth: f.Depth, incident: f.IncidentID, root: f.Root, title: f.Title}, func(Event) {})
+	if err != nil {
+		if !s.sched.OpenInRoot(f.Root) {
+			s.hub.Publish(Post{Kind: "notice", Title: title + ": check failed", Text: err.Error(), IncidentID: f.IncidentID})
+		}
+		return
+	}
+	status, body := parseStatus(text)
+	switch status {
+	case "resolved":
+		s.sched.CancelRoot(f.Root)
+		s.hub.Publish(Post{Kind: "resolved", Title: "Resolved: " + title, Text: body, IncidentID: f.IncidentID})
+		s.remember("Resolved: "+title, body)
+	case "worse":
+		s.hub.Publish(Post{Kind: "escalation", Title: "Getting worse: " + title, Text: body, IncidentID: f.IncidentID})
+		s.remember("Getting worse: "+title, body)
+	default:
+		if !s.sched.OpenInRoot(f.Root) { // nothing further is planned: say where it stands
+			s.hub.Publish(Post{Kind: "unresolved", Title: "Still open: " + title, Text: body, IncidentID: f.IncidentID})
+			s.remember("Still open: "+title, body)
+		}
+	}
+}
+
+// parseStatus splits the agent's reply into its STATUS line (resolved, ongoing or worse) and the text for the user.
+func parseStatus(text string) (string, string) {
+	status := "ongoing"
+	var keep []string
+	for _, line := range strings.Split(strings.TrimSpace(text), "\n") {
+		t := strings.TrimSpace(strings.Trim(line, "*_ "))
+		if len(t) >= 7 && strings.EqualFold(t[:7], "STATUS:") {
+			v := strings.ToLower(strings.TrimSpace(strings.Trim(t[7:], "*_ ")))
+			switch {
+			case strings.HasPrefix(v, "resolved"):
+				status = "resolved"
+			case strings.HasPrefix(v, "worse"):
+				status = "worse"
+			}
+			continue
+		}
+		keep = append(keep, line)
+	}
+	return status, strings.TrimSpace(strings.Join(keep, "\n"))
+}
+
+func (s *Service) setRunning(root uint64, title string, on bool) {
+	s.histMu.Lock()
+	defer s.histMu.Unlock()
+	if s.running == nil {
+		s.running = map[uint64]string{}
+	}
+	if on {
+		s.running[root] = title
+	} else {
+		delete(s.running, root)
+	}
+}
+
+// Chip is an investigation in progress as the user sees it: a label and when the next check is.
+type Chip struct {
+	Root    uint64    `json:"id"`
+	Title   string    `json:"title"`
+	Sensor  string    `json:"sensor,omitempty"`
+	Next    time.Time `json:"next,omitempty"`
+	Running bool      `json:"running,omitempty"`
+}
+
+func (s *Service) chips() []Chip {
+	byRoot := map[uint64]*Chip{}
+	var order []uint64
+	for _, f := range s.sched.Pending() {
+		c := byRoot[f.Root]
+		if c == nil {
+			title := f.Title
+			if title == "" {
+				title = "Investigating"
+			}
+			c = &Chip{Root: f.Root, Title: title, Sensor: f.Sensor, Next: f.Due}
+			byRoot[f.Root] = c
+			order = append(order, f.Root)
+		}
+		if f.Due.Before(c.Next) {
+			c.Next = f.Due
+		}
+	}
+	s.histMu.Lock()
+	for root, title := range s.running {
+		if c := byRoot[root]; c != nil {
+			c.Running = true
+		} else {
+			byRoot[root] = &Chip{Root: root, Title: title, Running: true}
+			order = append(order, root)
+		}
+	}
+	s.histMu.Unlock()
+	out := make([]Chip, 0, len(order))
+	for _, r := range order {
+		out = append(out, *byRoot[r])
+	}
+	return out
+}
+
+// postInsights publishes what the insight rules concluded since the last look. They cost nothing. An insight that wants a
+// re-check becomes an investigation (a chip, no card) when the assistant may act on its own; otherwise, and for insights
+// that need no re-check, it is a card.
+func (s *Service) postInsights() {
+	if s.sensors == nil {
+		return
+	}
+	cfg := s.cfg()
+	for _, in := range s.sensors.Insights(s.now()) {
+		s.remember(in.Title, in.Text)
+		if in.Followup != nil && cfg.Ready() && s.isProactive(cfg) {
+			f := in.Followup
+			if _, err := s.sched.AddSpec(Spec{After: f.After, Instruction: f.Instruction, Title: in.Title, Sensor: f.Sensor, WakeOn: f.WakeOn}); err == nil {
+				continue
+			}
+		}
+		s.hub.Publish(Post{Kind: "insight", Title: in.Title, Text: in.Text})
+	}
 }

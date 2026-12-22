@@ -14,6 +14,7 @@ import (
 
 	"gamebond.local/nativeedge/nethistory"
 	"gamebond.local/nativeedge/netstate"
+	"gamebond.local/nativeedge/sensors"
 )
 
 // Sources is where the tools read from. Every field may be nil; the tools that need it then say it is not available.
@@ -23,6 +24,7 @@ type Sources struct {
 	OutageDir string                // the durable outage log (.runtime/outages)
 	History   *nethistory.Store
 	State     *netstate.Engine // the stateful overlay: line states, events, incidents
+	Sensors   *sensors.Manager // the evidence board, when sensors are running
 	Now       func() time.Time // tests
 }
 

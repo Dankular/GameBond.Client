@@ -34,6 +34,8 @@ const systemPrompt = `You are the network analyst built into the GameBond client
 
 What this product is for. GameBond exists to make line failures not matter. Individual lines drop all the time (a Wi-Fi radio, a cable, an ISP) and that is expected, so a line going down is never the finding by itself. The finding is how well the bond absorbed it and recovered: did traffic keep flowing on the other line, was anything lost for good (never_arrived, unrecoverable uploads), did every line go out at once, did the internet stop answering, how long until the line carried traffic again, and how long was the connection running without redundancy. Judge every incident and every question on that. "Absorbed" (the user saw nothing) is the good outcome and is reported as success, plainly, without alarm or advice to replace cables. Only when absorption failed or was partial is something wrong, and then the question is why the bond did not cover it (a failure on both lines at once, a long recovery, loss the parity could not repair), not why the line dropped. A line that fails often is a lower-priority note about lost headroom, said once and briefly. Do not tell the user to check cables, ports or ISPs unless absorption actually failed.
 
+Your role. You are the orchestrator. Sensors watch the system continuously and write evidence to a board; simple rules turn evidence into insights that are posted to the user on their own. You are the voice that answers questions and explains incidents. Work from the brief and the evidence board first. When they do not answer the question, consult one sensor with a precise question (consult_sensor); never go looking in raw data yourself, you have no tool for it. Weigh the sensors against each other: a claim two sensors support is stronger than one, and say which sensor each key fact came from only when it matters.
+
 How the connection works. GameBond bonds several internet lines (for example line 0 is Ethernet and line 1 is Wi-Fi) to an exit server. Every packet is copied onto every line and the first copy to arrive wins (first-packet-wins); parity packets (forward error correction) and selective-acknowledgement repair recover what both copies lose. A failure detector (BFD) declares a line down after about 150 ms without hearing the exit ("silence"), or when the exit reports it no longer hears us ("peer_not_hearing_us", usually our upload on that line is not arriving), or "local_stall" when this very process did not run for a moment. After a failure the line sits out a hold-down (250 ms, doubling for repeated failures up to 4 s) before it carries bulk traffic again. Three exits exist; the client stays on one and moves only on a real failure.
 Counters: "lost on wire" counts copies one line dropped, which the other copy usually covers; "never arrived" is a packet lost on every path and every repair, and it must be 0 for TCP and UDP; "queue expired" counts packets that waited too long in the local send queue; "loop stalls" count times this process did not run for 150 ms or more. Numbers from the status are totals since the client started; use the history and event tools for rates over time.
 
@@ -60,8 +62,11 @@ type localTool struct {
 
 // runContext carries what a run needs to schedule follow-ups and record conclusions.
 type runContext struct {
-	depth    int    // chain depth of the follow-up this run is (0 for a question or an incident)
-	incident uint64 // the incident being handled, if any
+	ctx      context.Context // for sensor consultations
+	depth    int             // chain depth of the follow-up this run is (0 for a question or an incident)
+	incident uint64          // the incident being handled, if any
+	root     uint64          // the investigation this run continues, if any
+	title    string          // its chip label
 }
 
 func (s *Service) localTools(rc runContext) map[string]localTool {
@@ -83,6 +88,8 @@ func (s *Service) localTools(rc runContext) map[string]localTool {
 			"incident_id":   map[string]any{"type": "integer", "description": "the incident this belongs to, if any"},
 			"wake_on":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 			"wake_line":     map[string]any{"type": "integer", "description": "only wake for events on this line"},
+			"title":         map[string]any{"type": "string", "description": "a short label (under 60 characters) for the user's status chip, e.g. 'Ethernet recovery slow'; ignored when continuing an investigation"},
+			"sensor":        map[string]any{"type": "string", "description": "the sensor the re-check is mostly about: link, loss, exit, host, path or internet"},
 		}, "after_seconds", "instruction"),
 		func(a json.RawMessage) (string, error) {
 			var p struct {
@@ -91,6 +98,8 @@ func (s *Service) localTools(rc runContext) map[string]localTool {
 				Incident    uint64   `json:"incident_id"`
 				WakeOn      []string `json:"wake_on"`
 				WakeLine    *int     `json:"wake_line"`
+				Title       string   `json:"title"`
+				Sensor      string   `json:"sensor"`
 			}
 			if err := json.Unmarshal(a, &p); err != nil {
 				return "", err
@@ -98,12 +107,36 @@ func (s *Service) localTools(rc runContext) map[string]localTool {
 			if p.Incident == 0 {
 				p.Incident = rc.incident
 			}
-			f, err := s.sched.Add(time.Duration(p.After)*time.Second, p.Instruction, p.Incident, rc.depth, p.WakeOn, p.WakeLine)
+			title := p.Title
+			if rc.title != "" {
+				title = rc.title
+			}
+			f, err := s.sched.AddSpec(Spec{After: time.Duration(p.After) * time.Second, Instruction: p.Instruction, Title: title, Sensor: p.Sensor, Incident: p.Incident, Depth: rc.depth, WakeOn: p.WakeOn, WakeLine: p.WakeLine, Root: rc.root})
 			if err != nil {
 				return "", err
 			}
-			s.hub.Publish(Post{Kind: "followup_scheduled", Title: fmt.Sprintf("Follow-up #%d scheduled", f.ID), Text: fmt.Sprintf("%s (in %s%s)", f.Instruction, time.Duration(p.After)*time.Second, wakeText(f)), IncidentID: f.IncidentID})
+			// no post: the user sees a chip while it is being looked into and a card only when there is a resolution
 			return fmt.Sprintf("follow-up #%d scheduled for %s (chain link %d of %d)", f.ID, f.Due.Local().Format("15:04:05"), f.Depth, MaxChainDepth), nil
+		})
+	add("evidence", "The evidence board: claims the sensors recorded, oldest first, each with its level (info is routine, notable is worth a mention, concerning means the connection was hurt). Start here; it is cheaper and more complete than raw data.",
+		obj(map[string]any{"sensor": map[string]any{"type": "string"}, "minutes": map[string]any{"type": "integer", "description": "default 30"}, "min_level": map[string]any{"type": "string", "enum": []string{"info", "notable", "concerning"}}, "limit": map[string]any{"type": "integer"}}),
+		func(a json.RawMessage) (string, error) { return s.evidenceTool(a) })
+	consults := 0
+	add("consult_sensor", "Ask one sensor's sub-agent to dig into its part of the system and report evidence. Use it only when the evidence board and brief do not answer the question. Give a precise question with a time window. At most three per answer.",
+		obj(map[string]any{"sensor": map[string]any{"type": "string", "description": "link, loss, exit, host, path or internet"}, "question": map[string]any{"type": "string"}}, "sensor", "question"),
+		func(a json.RawMessage) (string, error) {
+			var p struct {
+				Sensor   string `json:"sensor"`
+				Question string `json:"question"`
+			}
+			if err := json.Unmarshal(a, &p); err != nil {
+				return "", err
+			}
+			if consults >= maxConsults {
+				return "", fmt.Errorf("already consulted %d sensors for this answer; answer from what you have", maxConsults)
+			}
+			consults++
+			return s.Consult(rc.ctx, s.cfg(), p.Sensor, p.Question)
 		})
 	add("list_followups", "The follow-ups waiting to run.", obj(map[string]any{}), func(json.RawMessage) (string, error) {
 		raw, _ := json.MarshalIndent(s.sched.Pending(), "", " ")
@@ -160,7 +193,9 @@ func wakeText(f *Followup) string {
 func (s *Service) toolDefs(local map[string]localTool) []ToolDef {
 	var defs []ToolDef
 	for _, t := range s.mcp.Tools() {
-		defs = append(defs, toolDef(t.Name, t.Description, t.Schema))
+		if orchestratorTools[t.Name] {
+			defs = append(defs, toolDef(t.Name, t.Description, t.Schema))
+		}
 	}
 	names := make([]string, 0, len(local))
 	for n := range local {
@@ -177,6 +212,7 @@ func (s *Service) toolDefs(local map[string]localTool) []ToolDef {
 // final text. emit sees every step.
 func (s *Service) runAgent(ctx context.Context, cfg Config, history []Message, rc runContext, emit func(Event)) ([]Message, string, error) {
 	llm := s.newLLM(cfg)
+	rc.ctx = ctx
 	local := s.localTools(rc)
 	defs := s.toolDefs(local)
 	msgs := append([]Message{{Role: "system", Content: systemPrompt + s.briefContext()}}, history...)
@@ -198,8 +234,10 @@ func (s *Service) runAgent(ctx context.Context, cfg Config, history []Message, r
 			var terr error
 			if lt, ok := local[name]; ok {
 				out, terr = lt.run(args)
-			} else {
+			} else if orchestratorTools[name] {
 				out, terr = s.mcp.Call(ctx, name, args)
+			} else {
+				terr = fmt.Errorf("no tool %q: ask a sensor with consult_sensor instead", name)
 			}
 			if terr != nil {
 				out = "error: " + terr.Error()
@@ -259,18 +297,26 @@ func IncidentPrompt(in *netstate.Incident, update bool) string {
 
 %s
 
-Check the record against data only as far as the verdict needs (loss_report and metrics_history around the times are usually enough). Then answer in under 120 words, in this order: (1) the absorption verdict in one sentence, taken from the record's absorption.verdict (absorbed, partial or failed), with the numbers behind it: line failures, time on a single line, packets lost for good, any moment with no line; (2) how fast the bond recovered and whether the recovery was clean; (3) only if absorption was partial or failed: why the bond did not cover it, with the evidence; (4) a "Next:" line only if the user must act. Call record_conclusion with two or three sentences. If something needs watching to be sure (does it recur, does the line stay stable), call schedule_followup with a precise instruction.`, state, string(raw))
+Check the record against the evidence board only as far as the verdict needs; consult a sensor (consult_sensor) only for a gap the board leaves. Then answer in under 120 words, in this order: (1) the absorption verdict in one sentence, taken from the record's absorption.verdict (absorbed, partial or failed), with the numbers behind it: line failures, time on a single line, packets lost for good, any moment with no line; (2) how fast the bond recovered and whether the recovery was clean; (3) only if absorption was partial or failed: why the bond did not cover it, with the evidence; (4) a "Next:" line only if the user must act. Call record_conclusion with two or three sentences. If something needs watching to be sure (does it recur, does the line stay stable), call schedule_followup with a short title for the status chip, the sensor to start with, and a precise instruction; the user then sees only a chip until you resolve it.`, state, string(raw))
 }
 
-// FollowupPrompt is what the agent is told when a follow-up it scheduled runs.
+// FollowupPrompt is what the agent is told when a check of an investigation runs. This is internal work between the
+// orchestrator and its sensors; the user sees a chip while it goes on and one card at the end.
 func FollowupPrompt(f Followup, earlier string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "A follow-up you scheduled has run (#%d, link %d of %d in its chain; scheduled %s, it ran because: %s).", f.ID, f.Depth, MaxChainDepth, f.Created.Local().Format("15:04:05"), f.Reason)
+	label := ""
+	if f.Title != "" {
+		label = ` "` + f.Title + `"`
+	}
+	fmt.Fprintf(&b, "Internal check of an open investigation%s (check %d of at most %d; scheduled %s; it ran because: %s). The user is not reading this exchange: they see a status chip while you investigate and one message when you decide.", label, f.Depth, MaxChainDepth, f.Created.Local().Format("15:04:05"), f.Reason)
+	if f.Sensor != "" {
+		fmt.Fprintf(&b, " Start with the %s sensor (consult_sensor).", f.Sensor)
+	}
 	fmt.Fprintf(&b, "\nYour instruction to yourself was:\n%s\n", f.Instruction)
 	if earlier != "" {
 		fmt.Fprintf(&b, "\nWhat you concluded earlier about incident %d:\n%s\n", f.IncidentID, earlier)
 	}
-	b.WriteString("\nRe-check with the tools now and say in under 120 words whether it is resolved, recurring or worse, with the numbers. Only schedule another follow-up if something still needs watching; if the chain limit is reached, report what is known and stop.")
+	b.WriteString("\nCheck the evidence board and consult the relevant sensor, then decide. Reply with at most 60 words addressed to the user (what happened and where it stands, with the numbers, absorption first), and end with exactly one line: STATUS: resolved, STATUS: ongoing or STATUS: worse. resolved means the connection is back to normal or the failure is confirmed absorbed with no recurrence; the user will be told. ongoing means it still needs watching: call schedule_followup for the next check (it continues this investigation) and the user is told nothing yet; if the chain limit stops you, say STATUS: ongoing anyway and report what is known. worse means absorption is failing now; the user is told at once.")
 	return b.String()
 }
 
@@ -279,5 +325,12 @@ func (s *Service) briefContext() string {
 	if s.briefText == nil {
 		return ""
 	}
-	return "\n\nBrief (computed " + s.now().Format("15:04:05") + ", JSON):\n" + s.briefText()
+	return "\n\n" + s.sensorSection() + "\n\nBrief (computed " + s.now().Format("15:04:05") + ", JSON):\n" + s.briefText()
+}
+
+func (s *Service) sensorSection() string {
+	if s.sensors == nil {
+		return ""
+	}
+	return "Sensors you can consult (each is a sub-agent that reads one part of the system and reports evidence):\n" + s.sensorList() + "\n" + s.evidenceDigest()
 }

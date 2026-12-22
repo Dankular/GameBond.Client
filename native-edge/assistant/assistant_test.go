@@ -14,6 +14,7 @@ import (
 
 	"gamebond.local/nativeedge/mcpserver"
 	"gamebond.local/nativeedge/netstate"
+	"gamebond.local/nativeedge/sensors"
 )
 
 func TestThinkFilterHidesReasoningEvenAcrossChunks(t *testing.T) {
@@ -193,18 +194,18 @@ func testService(t *testing.T, llm Completer) (*Service, *netstate.Engine) {
 }
 
 func TestChatRunsToolsThenAnswers(t *testing.T) {
-	llm := &fakeLLM{script: []Message{call("c1", "network_overview", `{}`), {Role: "assistant", Content: "You are on 62.0.0.1."}}}
+	llm := &fakeLLM{script: []Message{call("c1", "current_time", `{}`), {Role: "assistant", Content: "You are on 62.0.0.1."}}}
 	s, _ := testService(t, llm)
 	var steps []string
 	if err := s.Chat(context.Background(), "which exit?", func(e Event) { steps = append(steps, e.Type+":"+e.Name) }); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(steps, " ") != "tool:network_overview tool_result:network_overview text:" {
+	if strings.Join(steps, " ") != "tool:current_time tool_result:current_time text:" {
 		t.Fatal("steps", steps)
 	}
 	last := llm.seen[1]
 	tool := last[len(last)-1]
-	if tool.Role != "tool" || tool.ToolCallID != "c1" || !strings.Contains(tool.Content, "62.0.0.1") {
+	if tool.Role != "tool" || tool.ToolCallID != "c1" || !strings.Contains(tool.Content, "20") {
 		t.Fatal("tool result not passed back", tool)
 	}
 	if len(s.history) != 4 {
@@ -328,5 +329,117 @@ func TestEndpointsRequirePostAndStatusHidesTheKey(t *testing.T) {
 	var st map[string]any
 	if json.Unmarshal(rec.Body.Bytes(), &st) != nil || strings.Contains(rec.Body.String(), `"k"`) || st["gateway"] != "x" {
 		t.Fatal("status", rec.Body.String())
+	}
+}
+
+func TestTheOrchestratorHasNoRawDataTools(t *testing.T) {
+	llm := &fakeLLM{script: []Message{call("c1", "loss_report", `{}`), {Role: "assistant", Content: "ok"}}}
+	s, _ := testService(t, llm)
+	if err := s.Chat(context.Background(), "x", func(Event) {}); err != nil {
+		t.Fatal(err)
+	}
+	if got := llm.seen[1][len(llm.seen[1])-1].Content; !strings.Contains(got, "consult_sensor") {
+		t.Fatal("a raw tool was available to the orchestrator:", got)
+	}
+}
+
+func TestASensorSubAgentSeesOnlyItsOwnTools(t *testing.T) {
+	llm := &fakeLLM{script: []Message{call("c1", "client_log", `{}`), {Role: "assistant", Content: "FINDING: line 0 recovered in 480 ms.\nEVIDENCE: - x\nLEVEL: notable\nUNKNOWN: none"}}}
+	s, eng := testService(t, llm)
+	s.sensors = sensors.NewManager(eng)
+	out, err := s.Consult(context.Background(), s.cfg(), "link", "how did line 0 recover?")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// client_log belongs to host/path sensors, not link
+	if got := llm.seen[1][len(llm.seen[1])-1].Content; !strings.Contains(got, "may not use") {
+		t.Fatal("link sensor was allowed a tool outside its scope:", got)
+	}
+	if !strings.Contains(out, "FINDING") {
+		t.Fatal(out)
+	}
+	ev := s.sensors.Board.Query(sensors.Filter{Sensor: "link"})
+	if len(ev) != 1 || ev[0].Kind != "consult" || ev[0].Level != sensors.Notable || !strings.HasPrefix(ev[0].Claim, "line 0 recovered") {
+		t.Fatal("finding not put on the board", ev)
+	}
+}
+
+func investigation(t *testing.T, reply string, planMore bool) (*Service, []Post, []Chip) {
+	llm := &fakeLLM{script: []Message{{Role: "assistant", Content: reply}}}
+	s, _ := testService(t, llm)
+	f, err := s.sched.AddSpec(Spec{After: time.Minute, Instruction: "check line 0", Title: "Ethernet recovery slow", Sensor: "link"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if planMore {
+		if _, err := s.sched.AddSpec(Spec{After: time.Hour, Instruction: "next check", Title: "Ethernet recovery slow", Root: f.Root, Depth: 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	chipsBefore := s.chips()
+	s.sched.now = func() time.Time { return time.Now().Add(2 * time.Minute) } // the scheduler hands it over as due, which is what marks it taken
+	due := s.sched.Due("", -1)
+	if len(due) != 1 {
+		t.Fatal("not due", due)
+	}
+	s.runFollowup(context.Background(), Config{Enabled: true, BaseURL: "https://x", APIKey: "k", Model: "m"}, due[0])
+	return s, s.hub.Since(0), chipsBefore
+}
+
+func TestAResolvedInvestigationIsOneCardAndTheChipGoes(t *testing.T) {
+	s, posts, chips := investigation(t, "Ethernet has been stable for 12 minutes; every failure was absorbed.\nSTATUS: resolved", true)
+	if len(chips) != 1 || chips[0].Title != "Ethernet recovery slow" {
+		t.Fatal("chip while investigating", chips)
+	}
+	if len(posts) != 1 || posts[0].Kind != "resolved" || strings.Contains(posts[0].Text, "STATUS") || !strings.Contains(posts[0].Title, "Ethernet recovery slow") {
+		t.Fatal("want exactly one resolution card", posts)
+	}
+	if len(s.chips()) != 0 {
+		t.Fatal("the chip stayed after resolution", s.chips())
+	}
+}
+
+func TestAnOngoingCheckWithMoreToComeIsSilent(t *testing.T) {
+	s, posts, _ := investigation(t, "Still failing about every 40 s, all absorbed.\nSTATUS: ongoing", true)
+	if len(posts) != 0 {
+		t.Fatal("an intermediate check must not reach the user", posts)
+	}
+	if len(s.chips()) != 1 {
+		t.Fatal("chip should remain while checks are pending", s.chips())
+	}
+}
+
+func TestOutOfChecksAndStillOngoingSaysSo(t *testing.T) {
+	_, posts, _ := investigation(t, "Still recurring.\nSTATUS: ongoing", false)
+	if len(posts) != 1 || posts[0].Kind != "unresolved" {
+		t.Fatal(posts)
+	}
+}
+
+func TestWorseIsEscalatedAtOnce(t *testing.T) {
+	_, posts, _ := investigation(t, "Packets are now being lost for good.\nSTATUS: worse", true)
+	if len(posts) != 1 || posts[0].Kind != "escalation" {
+		t.Fatal(posts)
+	}
+}
+
+func TestAnInsightWithAFollowupBecomesAChipNotACard(t *testing.T) {
+	s, eng := testService(t, &fakeLLM{})
+	s.sensors = sensors.NewManager(eng)
+	s.sensors.Board.Add(sensors.Evidence{At: s.now(), Sensor: "loss", Subject: "download", Kind: "lost_for_good", Level: sensors.Concerning, Claim: "6 download packets never arrived in 10 s"})
+	s.postInsights()
+	if posts := s.hub.Since(0); len(posts) != 0 {
+		t.Fatal("the user must see a chip, not a card:", posts)
+	}
+	if c := s.chips(); len(c) != 1 || c[0].Sensor != "loss" || c[0].Title != "A failure was not absorbed" {
+		t.Fatal("chip", c)
+	}
+}
+
+func TestStatusLineParsing(t *testing.T) {
+	for in, want := range map[string]string{"x\nSTATUS: resolved": "resolved", "x\n**STATUS: worse**": "worse", "x\nstatus: Ongoing - watch": "ongoing", "nothing here": "ongoing"} {
+		if got, body := parseStatus(in); got != want || strings.Contains(strings.ToLower(body), "status") {
+			t.Fatal(in, got, body)
+		}
 	}
 }

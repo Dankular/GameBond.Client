@@ -755,6 +755,22 @@ func (e *Engine) SetAnalysis(id uint64, text string, at time.Time) {
 	}
 }
 
+// EventsAfter returns the events with an id above id, oldest first, and the newest id seen.
+func (e *Engine) EventsAfter(id uint64) ([]Event, uint64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var out []Event
+	for _, ev := range e.ring {
+		if ev.ID > id {
+			out = append(out, ev)
+		}
+	}
+	return out, e.seq
+}
+
+// Periodic reports whether the moments repeat at a steady interval, and that interval.
+func Periodic(ts []time.Time) (time.Duration, bool) { return periodic(append([]time.Time(nil), ts...)) }
+
 // Events returns events newer than since with at least the given severity, oldest first, at most limit (the newest ones).
 func (e *Engine) Events(since time.Time, min Severity, limit int) []Event {
 	e.mu.Lock()

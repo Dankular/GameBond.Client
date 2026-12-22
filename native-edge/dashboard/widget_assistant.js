@@ -16,6 +16,9 @@ st.textContent='#asst-tab{position:fixed;right:0;top:42%;z-index:60;writing-mode
 +'.am{word-break:break-word;border-radius:10px;padding:8px 10px;max-width:96%}.am.user{align-self:flex-end;background:#0f7ae5;color:#fff;white-space:pre-wrap}.am.bot{background:var(--card)}.am.err{background:#fde0df;color:#a8120e}.am p{margin:0 0 4px}.am ul{margin:2px 0 4px;padding-left:18px}.am li{margin:1px 0}'
 +'.chk{font-size:11px;color:var(--mut)}.chk summary{cursor:pointer}.chk div{padding-left:10px}'
 +'.card{border:1px solid var(--bd);border-left:4px solid #0f7ae5;border-radius:8px;padding:8px 10px;word-break:break-word}.card.followup{border-left-color:#7a4de0}.card.notice{border-left-color:#c98600}.card h4{margin:0 0 4px;font-size:11.5px;color:var(--mut);font-weight:600}.card p{margin:0 0 4px}.card ul{margin:2px 0 4px;padding-left:18px}'
++'.invs{display:flex;flex-direction:column;gap:5px}.inv{display:flex;align-items:center;gap:8px;border:1px solid #e6c36a;background:#fff7e0;color:#6b4a00;border-radius:16px;padding:4px 10px;font-size:12px;cursor:pointer}.inv i{width:8px;height:8px;border-radius:50%;background:#c98600;flex:none;animation:asp 1.4s ease-in-out infinite}.inv.run i{background:#0f7ae5}.inv span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.inv small{color:#8a6a1f;font-size:11px;white-space:nowrap}@keyframes asp{50%{opacity:.25}}'
++'.sens{display:flex;gap:5px;flex-wrap:wrap}.sen{border:1px solid var(--bd);border-radius:12px;padding:1px 9px;font-size:11.5px;cursor:pointer;display:flex;gap:5px;align-items:center;background:none;color:inherit}.sen i{width:7px;height:7px;border-radius:50%}'
++'.card.resolved{border-left-color:#1f9d55}.card.escalation{border-left-color:#d64545}.card.unresolved{border-left-color:#c98600}.card.insight{border-left-color:#0f7ae5}'
 +'.quiet{font-size:11px;color:var(--mut);display:flex;justify-content:space-between;gap:8px}.quiet button{border:0;background:none;color:#0f7ae5;cursor:pointer;font-size:11px;padding:0}'
 +'.chart{margin:4px 0}.chart small{display:flex;justify-content:space-between;color:var(--mut);font-size:10.5px}.chart svg{display:block;width:100%;height:84px;background:var(--card);border-radius:6px}'
 +'#asst-chips{display:flex;gap:6px;flex-wrap:wrap;padding:6px 12px 0}#asst-chips button{border:1px solid #cfd5dd;background:none;border-radius:12px;padding:2px 9px;font-size:11.5px;cursor:pointer;color:inherit}'
@@ -35,7 +38,7 @@ s.appendChild(svg('polyline',{points:pts.map(p=>X(p[0])+','+Y(p[1])).join(' '),f
 const tab=el('button');tab.id='asst-tab';tab.title='Network assistant';const badge=el('span','n');badge.hidden=true;tab.append(badge,el('span','','Network assistant'));
 const panel=el('aside');panel.id='asst';panel.setAttribute('aria-label','Network assistant');
 const head=el('header'),sub=el('span'),pro=el('button','mini'),rst=el('button','mini','New chat'),close=el('button','mini','\u00d7');close.setAttribute('aria-label','Close');pro.title='React to incidents without being asked';head.append(el('b','','Network assistant'),sub,pro,rst,close);
-const body=el('div');body.id='asst-body';const briefBox=el('div'),feed=el('div');feed.style.cssText='display:flex;flex-direction:column;gap:8px';body.append(briefBox,feed);
+const body=el('div');body.id='asst-body';const invBox=el('div','invs'),briefBox=el('div'),feed=el('div');feed.style.cssText='display:flex;flex-direction:column;gap:8px';body.append(invBox,briefBox,feed);
 const chips=el('div');chips.id='asst-chips';
 const form=el('form'),box=el('textarea'),send=el('button','','Send');box.placeholder='Ask about your connection\u2026';box.setAttribute('aria-label','Question');send.type='submit';form.append(box,send);
 panel.append(head,body,chips,form);document.body.append(tab,panel);
@@ -46,6 +49,7 @@ async function call(path,method,b){const r=await fetch('/api/assistant/'+path,{m
 // ---- the brief
 function renderBrief(b){briefBox.replaceChildren();if(!b||!b.headline)return;
 const hl=el('div','hl'),dot=el('i');dot.style.background=COL[b.headline.level==='down'?'bad':b.headline.level==='degraded'?'warn':b.headline.level==='ok'?'ok':'unknown'];hl.append(dot,el('span','',b.headline.text),el('small','',b.at.slice(11)));briefBox.appendChild(hl);
+if((b.sensors||[]).length){const sn=el('div','sens');for(const x of b.sensors){const c=el('button','sen'),d=el('i');d.style.background=x.concerning?COL.bad:x.notable?COL.warn:x.info?COL.ok:'#b8bec7';c.append(d,el('span','',x.name));c.type='button';c.title=x.role+(x.latest?' \u2014 '+x.latest:'');c.onclick=()=>{box.value='What does the '+x.name+' sensor show?';form.requestSubmit()};sn.appendChild(c)}briefBox.appendChild(sn)}
 for(const l of b.lines||[]){const c=el('div','lc'),nm=el('div','nm',l.name),badge=el('em','',l.state);badge.style.background=COL[l.state]||COL.unknown;nm.appendChild(badge);
 const big=el('div','big',fmt(l.rtt_ms,0));big.appendChild(el('small','',' ms'));
 const f1=l.failures_1h,f24=l.failures_24h;const subt=el('div','sub','normally '+fmt(l.rtt_normal_ms,0)+' ms \u00b7 jitter '+fmt(l.jitter_ms)+' ms \u00b7 '+(f1||f24?f1+' drops/h, '+f24+'/24h':'no drops in 24 h'));
@@ -60,7 +64,7 @@ if((b.incidents||[]).length){briefBox.appendChild(el('div','sec','Incidents'));f
 const when=n.open?'ongoing':fmt(n.duration_s,0)+' s';const ab=n.absorption||'',ac=ab==='absorbed'?COL.ok:ab==='partial'?COL.warn:ab==='failed'?COL.bad:COL.unknown,tag=el('em','',ab||'open');tag.style.cssText='font-style:normal;font-size:10.5px;font-weight:600;color:#fff;border-radius:8px;padding:0 6px;background:'+ac;r.append(w,tag,el('span','',n.absorption_summary||n.top_fault||''),el('small','',when));r.onclick=()=>{box.value='Explain incident '+n.id;form.requestSubmit()};briefBox.appendChild(r)}}
 }
 async function loadBrief(){try{renderBrief(await call('brief'))}catch(e){}}
-setInterval(()=>{if(panel.classList.contains('open'))loadBrief()},5000);
+setInterval(()=>{if(panel.classList.contains('open')){loadBrief();loadStatus()}},5000);
 // ---- text with a little markup
 function inline(parent,text){const parts=text.split(/(\*\*[^*]+\*\*)/);for(const p of parts){if(p.startsWith('**')&&p.endsWith('**')&&p.length>4)parent.appendChild(el('b','',p.slice(2,-2)));else if(p)parent.appendChild(document.createTextNode(p))}}
 async function chart(metric,minutes){const box=el('div','chart'),cap=el('small'),lab=el('span','',metric.replace(/_/g,' ')+', '+minutes+' min'),val=el('span');cap.append(lab,val);box.appendChild(cap);
@@ -72,9 +76,8 @@ list=null;const p=el('p');inline(p,line.replace(/^#+\s*/,''));target.appendChild
 // ---- the conversation
 function add(cls,text){const d=el('div',cls);if(text!==undefined)d.textContent=text;feed.appendChild(d);scroll();return d}
 function renderStatus(){sub.textContent=status.ready?(status.model+' \u00b7 '+status.gateway):(status.problem||'not ready');pro.textContent=status.proactive?'Proactive: on':'Proactive: off';pro.classList.toggle('on',!!status.proactive);send.disabled=busy||!status.ready;
-let fu=document.getElementById('asst-fu');if(!fu){fu=el('div','quiet');fu.id='asst-fu';fu.style.flexDirection='column'}fu.replaceChildren();
-for(const f of status.followups||[]){const r=el('div','quiet'),t=el('span','','Watching: '+f.instruction.slice(0,90)+(f.instruction.length>90?'\u2026':'')+' \u2013 '+new Date(f.due).toLocaleTimeString().slice(0,5)),x=el('button','','cancel');t.title=f.instruction;x.onclick=async()=>{try{status=await call('followup/cancel?id='+f.id,'POST');renderStatus()}catch(e){}};r.append(t,x);fu.appendChild(r)}
-if(fu.childNodes.length&&!fu.parentNode)body.insertBefore(fu,feed);if(!fu.childNodes.length&&fu.parentNode)fu.remove()}
+invBox.replaceChildren();
+for(const c of status.investigating||[]){const r=el('div','inv'+(c.running?' run':'')),d=el('i'),t=el('span','',c.title),w=el('small','',c.running?'checking now':c.next?'next check '+new Date(c.next).toLocaleTimeString().slice(0,5):'');r.title='Being investigated'+(c.sensor?' with the '+c.sensor+' sensor':'')+'. Click to ask where it stands.';r.append(d,t,w);r.onclick=()=>{box.value='Where does the investigation \u201c'+c.title+'\u201d stand?';form.requestSubmit()};invBox.appendChild(r)}}
 async function loadStatus(){try{status=await call('status');renderStatus()}catch(e){sub.textContent=e.message}}
 pro.onclick=async()=>{try{status=await call('proactive','POST',{on:!status.proactive});renderStatus()}catch(e){}};
 rst.onclick=async()=>{try{await call('reset','POST');feed.replaceChildren()}catch(e){}};
@@ -96,7 +99,8 @@ for(const[t,q]of[['What is wrong?','What is wrong right now, if anything?'],['Co
 // ---- what it posts on its own
 function showPost(p){if(p.kind==='event'){return}
 if(p.kind==='followup_scheduled'){loadStatus();return}
-const c=el('div','card '+(p.kind==='followup'?'followup':p.kind==='notice'?'notice':'')),h=el('h4','',new Date(p.at).toLocaleTimeString().slice(0,5)+' \u00b7 '+(p.title||p.kind));c.append(h);render(c,p.text||'');feed.appendChild(c);scroll();bump();loadBrief()}
+loadStatus();
+const c=el('div','card '+(['resolved','escalation','unresolved','insight','notice'].includes(p.kind)?p.kind:'')),h=el('h4','',new Date(p.at).toLocaleTimeString().slice(0,5)+' \u00b7 '+(p.title||p.kind));c.append(h);render(c,p.text||'');feed.appendChild(c);scroll();bump();loadBrief()}
 async function follow(){for(;;){try{const res=await fetch('/api/assistant/stream?since='+lastPost,{headers:H});if(!res.ok)throw new Error(res.status);await readSSE(res,(ev,p)=>{if(ev==='post'&&p.id>lastPost){lastPost=p.id;showPost(p)}})}catch(e){}await new Promise(r=>setTimeout(r,5000))}}
 loadStatus().then(follow);loadBrief();
 })();

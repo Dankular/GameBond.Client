@@ -31,6 +31,9 @@ type Followup struct {
 	WakeOn      []string  `json:"wake_on,omitempty"`   // event kinds that make it run early
 	WakeLine    *int      `json:"wake_line,omitempty"` // restrict WakeOn to this line
 	Reason      string    `json:"reason,omitempty"`    // why it ran: "due" or the event kind
+	Title       string    `json:"title,omitempty"`     // the chip the user sees while it is being looked into
+	Sensor      string    `json:"sensor,omitempty"`    // the sensor the check is mostly about
+	Root        uint64    `json:"root,omitempty"`      // id of the first follow-up of this investigation
 	Ran         time.Time `json:"ran,omitempty"`
 	Cancelled   bool      `json:"cancelled,omitempty"`
 }
@@ -53,8 +56,27 @@ func NewScheduler(path string) *Scheduler {
 	return s
 }
 
-// Add schedules a follow-up. depth is the chain depth of the run that asks for it (0 for a user's question or an incident).
+// Spec describes a follow-up to schedule.
+type Spec struct {
+	After       time.Duration
+	Instruction string
+	Title       string
+	Sensor      string
+	Incident    uint64
+	Depth       int // chain depth of the run that asks for it (0 for a question, an incident or an insight)
+	WakeOn      []string
+	WakeLine    *int
+	Root        uint64 // the investigation this continues; 0 starts a new one
+}
+
+// Add schedules a follow-up with no title or sensor.
 func (s *Scheduler) Add(after time.Duration, instruction string, incident uint64, depth int, wake []string, line *int) (*Followup, error) {
+	return s.AddSpec(Spec{After: after, Instruction: instruction, Incident: incident, Depth: depth, WakeOn: wake, WakeLine: line})
+}
+
+// AddSpec schedules a follow-up.
+func (s *Scheduler) AddSpec(sp Spec) (*Followup, error) {
+	after, instruction, incident, depth, wake, line := sp.After, sp.Instruction, sp.Incident, sp.Depth, sp.WakeOn, sp.WakeLine
 	if instruction == "" {
 		return nil, fmt.Errorf("say what to check")
 	}
@@ -82,7 +104,14 @@ func (s *Scheduler) Add(after time.Duration, instruction string, incident uint64
 		return nil, fmt.Errorf("%d follow-ups are already waiting; cancel one or wait", pending)
 	}
 	s.next++
-	f := &Followup{ID: s.next, Created: s.now(), Due: s.now().Add(after), Instruction: instruction, IncidentID: incident, Depth: depth + 1, WakeOn: wake, WakeLine: line}
+	title := sp.Title
+	if len(title) > 80 {
+		title = title[:80]
+	}
+	f := &Followup{ID: s.next, Created: s.now(), Due: s.now().Add(after), Instruction: instruction, IncidentID: incident, Depth: depth + 1, WakeOn: wake, WakeLine: line, Title: title, Sensor: sp.Sensor, Root: sp.Root}
+	if f.Root == 0 {
+		f.Root = f.ID
+	}
 	s.items = append(s.items, f)
 	s.saveLocked()
 	return f, nil
@@ -102,6 +131,35 @@ func (s *Scheduler) Pending() []Followup {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Due.Before(out[j].Due) })
 	return out
+}
+
+// OpenInRoot reports whether any follow-up of the investigation is still waiting.
+func (s *Scheduler) OpenInRoot(root uint64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, f := range s.items {
+		if f.Root == root && f.open() {
+			return true
+		}
+	}
+	return false
+}
+
+// CancelRoot drops every waiting follow-up of an investigation and returns how many.
+func (s *Scheduler) CancelRoot(root uint64) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, f := range s.items {
+		if f.Root == root && f.open() {
+			f.Cancelled = true
+			n++
+		}
+	}
+	if n > 0 {
+		s.saveLocked()
+	}
+	return n
 }
 
 // Cancel drops a waiting follow-up.

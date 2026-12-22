@@ -12,6 +12,7 @@ import (
 	"gamebond.local/nativeedge/mcpserver"
 	"gamebond.local/nativeedge/nethistory"
 	"gamebond.local/nativeedge/netstate"
+	"gamebond.local/nativeedge/sensors"
 )
 
 // assistantHost holds what the sidebar assistant needs from the tray process: the history of the status document, the
@@ -22,12 +23,14 @@ type assistantHost struct {
 	configPath string
 	history    *nethistory.Store
 	state      *netstate.Engine
+	sensors    *sensors.Manager
 	histPath   string
 }
 
 func newAssistantHost(abs func(string) string, configPath string) *assistantHost {
 	h := &assistantHost{abs: abs, configPath: configPath, history: nethistory.New(), state: netstate.New(),
 		histPath: abs(filepath.Join(".runtime", "net-history.json"))}
+	h.sensors = sensors.NewManager(h.state)
 	h.history.Load(h.histPath)
 	return h
 }
@@ -35,13 +38,15 @@ func newAssistantHost(abs func(string) string, configPath string) *assistantHost
 // Observe feeds the 1 Hz status document to the history and the state engine.
 func (h *assistantHost) Observe(doc map[string]any) {
 	h.history.Observe(doc)
-	h.state.Observe(doc, time.Now())
+	now := time.Now()
+	h.state.Observe(doc, now)
+	h.sensors.Observe(doc, now) // after the state engine: it reads the events the engine just raised
 }
 
 // Start runs the agent and the history saver and returns the handlers the dashboard mounts: /mcp for MCP clients (the
 // agent calls the same tools in-process) and /api/assistant/ for the sidebar.
 func (h *assistantHost) Start(ctx context.Context, sample func() map[string]any, logLines func() []string) map[string]http.Handler {
-	src := mcpserver.Sources{Snapshot: sample, Log: logLines, OutageDir: h.abs(filepath.Join(".runtime", "outages")), History: h.history, State: h.state}
+	src := mcpserver.Sources{Snapshot: sample, Log: logLines, OutageDir: h.abs(filepath.Join(".runtime", "outages")), History: h.history, State: h.state, Sensors: h.sensors}
 	// The redaction setting is read per call, so changing it in the config applies at once.
 	redact := func(s string) string {
 		if h.config().Redact {
@@ -50,7 +55,7 @@ func (h *assistantHost) Start(ctx context.Context, sample func() map[string]any,
 		return s
 	}
 	srv := mcpserver.New("gamebond-client", "1", mcpserver.Tools(src), redact)
-	svc := assistant.New(assistant.Options{MCP: srv, Engine: h.state, Config: h.config,
+	svc := assistant.New(assistant.Options{MCP: srv, Engine: h.state, Sensors: h.sensors, Config: h.config,
 		Brief:     func() map[string]any { return mcpserver.Brief(src) },
 		BriefText: func() string { return mcpserver.BriefText(src) },
 		Series: func(metric string, minutes int) ([][3]float64, error) {

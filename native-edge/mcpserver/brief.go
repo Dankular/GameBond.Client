@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"gamebond.local/nativeedge/nethistory"
+	"gamebond.local/nativeedge/sensors"
 	"github.com/Dankular/GameBond.Core/bond"
 )
 
@@ -115,6 +116,7 @@ func Brief(src Sources) map[string]any {
 		inc = append(inc, IncidentView(in, false))
 	}
 	out["incidents"] = inc
+	out["sensors"] = sensorRows(src, now)
 	return out
 }
 
@@ -245,6 +247,7 @@ func avgOf(h *nethistory.Store, metric string, now time.Time, minutes int) float
 func BriefText(src Sources) string {
 	b := Brief(src)
 	delete(b, "traffic")
+	delete(b, "sensors") // the model gets the evidence board instead
 	if lines, ok := b["lines"].([]map[string]any); ok {
 		for _, l := range lines {
 			for k := range l {
@@ -305,4 +308,24 @@ func lostForGood(src Sources, now time.Time, minutes int) float64 {
 		sum += r[1] * float64(s.StepS)
 	}
 	return sum
+}
+
+// sensorRows is one row per sensor for the sidebar: how many items in the last 30 minutes at each level, and the most
+// important claim, so a glance shows which part of the system is quiet and which has something to say.
+func sensorRows(src Sources, now time.Time) []map[string]any {
+	if src.Sensors == nil {
+		return nil
+	}
+	since := now.Add(-sensors.Window)
+	tally := src.Sensors.Board.Tally(since)
+	var rows []map[string]any
+	for _, sn := range src.Sensors.Sensors() {
+		t := tally[sn.Name()]
+		row := map[string]any{"name": sn.Name(), "role": sn.Role(), "info": t["info"], "notable": t["notable"], "concerning": t["concerning"]}
+		if top := src.Sensors.Board.Query(sensors.Filter{Sensor: sn.Name(), Since: since, Min: sensors.Notable, Limit: 1}); len(top) > 0 {
+			row["latest"] = top[len(top)-1].Claim
+		}
+		rows = append(rows, row)
+	}
+	return rows
 }
