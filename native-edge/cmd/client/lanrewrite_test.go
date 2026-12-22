@@ -63,3 +63,19 @@ func TestRewriteAddsRefererForAssetsOnly(t *testing.T) {
 		t.Fatal("first page load must stay as the browser sent it")
 	}
 }
+
+func TestRewriteKeepsConnectionClose(t *testing.T) {
+	cl, cr := net.Pipe()
+	dl, dr := net.Pipe()
+	go pipeRewritten(cr, dl, "192.168.2.1", "127.0.0.1:8086")
+	go func() {
+		cl.Write([]byte("GET / HTTP/1.1\r\nHost: 127.0.0.1:8086\r\nConnection: close\r\n\r\n"))
+	}()
+	req, err := http.ReadRequest(bufio.NewReader(dr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !req.Close {
+		t.Fatal("the client asked for Connection: close but the device was not told")
+	}
+}

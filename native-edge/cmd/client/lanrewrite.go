@@ -36,7 +36,6 @@ func hostHeader(to netip.AddrPort) string {
 // own page as its Referer, as the device expects of anything but the first page load.
 func rewriteRequest(req *http.Request, deviceHost, listenAddr string) {
 	req.Host = deviceHost
-	req.Header.Del("Connection")
 	for _, k := range []string{"Referer", "Origin"} {
 		if v := req.Header.Get(k); v != "" {
 			req.Header.Set(k, strings.ReplaceAll(v, listenAddr, deviceHost))
@@ -58,7 +57,6 @@ func pipeRewritten(local, remote net.Conn, deviceHost, listenAddr string) {
 				break
 			}
 			rewriteRequest(req, deviceHost, listenAddr)
-			req.Close = false
 			if err := req.Write(remote); err != nil {
 				break
 			}
