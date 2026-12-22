@@ -551,6 +551,12 @@ func outageEvents(src Sources, minutes int, kinds []string, slot *int, limit int
 func IncidentView(in *netstate.Incident, full bool) map[string]any {
 	out := map[string]any{"id": in.ID, "opened": clock(in.Opened), "open": in.Open(), "severity": in.Severity.String(), "lines": in.Lines,
 		"hypotheses": in.Hypotheses, "stats": in.Stats, "analysis": in.Analysis}
+	if a, ok := in.Stats["absorption"].(map[string]any); ok {
+		out["absorption"] = a["verdict"]
+		if r, _ := a["reasons"].([]string); len(r) > 0 {
+			out["absorption_summary"] = strings.Join(r, "; ")
+		}
+	}
 	if !in.Open() {
 		out["closed"] = clock(in.Closed)
 		out["duration_s"] = in.Closed.Sub(in.Opened).Round(time.Second).Seconds()

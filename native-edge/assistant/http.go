@@ -13,6 +13,26 @@ import (
 func (s *Service) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/assistant/status", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, s.Status()) })
+	mux.HandleFunc("/api/assistant/brief", func(w http.ResponseWriter, r *http.Request) {
+		if s.brief == nil {
+			writeJSON(w, map[string]any{})
+			return
+		}
+		writeJSON(w, s.brief())
+	})
+	mux.HandleFunc("/api/assistant/series", func(w http.ResponseWriter, r *http.Request) {
+		minutes, _ := strconv.Atoi(r.URL.Query().Get("minutes"))
+		if s.series == nil || minutes < 1 || minutes > 360 {
+			http.Error(w, "no such series", http.StatusNotFound)
+			return
+		}
+		pts, err := s.series(r.URL.Query().Get("metric"), minutes)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		writeJSON(w, pts)
+	})
 	mux.HandleFunc("/api/assistant/chat", s.chat)
 	mux.HandleFunc("/api/assistant/stream", s.stream)
 	mux.HandleFunc("/api/assistant/posts", func(w http.ResponseWriter, r *http.Request) {

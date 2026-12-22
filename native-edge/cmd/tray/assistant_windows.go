@@ -50,7 +50,22 @@ func (h *assistantHost) Start(ctx context.Context, sample func() map[string]any,
 		return s
 	}
 	srv := mcpserver.New("gamebond-client", "1", mcpserver.Tools(src), redact)
-	svc := assistant.New(assistant.Options{MCP: srv, Engine: h.state, Config: h.config, StateDir: h.abs(filepath.Join(".runtime", "assistant"))})
+	svc := assistant.New(assistant.Options{MCP: srv, Engine: h.state, Config: h.config,
+		Brief:     func() map[string]any { return mcpserver.Brief(src) },
+		BriefText: func() string { return mcpserver.BriefText(src) },
+		Series: func(metric string, minutes int) ([][3]float64, error) {
+			now := time.Now()
+			s, err := h.history.Query(metric, now.Add(-time.Duration(minutes)*time.Minute), now, 90)
+			if err != nil {
+				return nil, err
+			}
+			pts := make([][3]float64, 0, len(s.Rows))
+			for _, r := range s.Rows {
+				pts = append(pts, [3]float64{r[0], r[1], r[3]})
+			}
+			return pts, nil
+		},
+		StateDir: h.abs(filepath.Join(".runtime", "assistant"))})
 	go svc.Run(ctx)
 	go func() {
 		t := time.NewTicker(time.Minute)

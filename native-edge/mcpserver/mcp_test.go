@@ -28,8 +28,8 @@ func testDoc() map[string]any {
 		"lan_devices": []any{map[string]any{"name": "PS5", "mac": "c0:15:1b:b2:80:ac"}},
 		"loss_causes": map[string]any{"upload": map[string]any{"unrecoverable": 0.0}, "download": map[string]any{"never_arrived": 0.0}, "local": map[string]any{"loop_stalls": 0.0}},
 		"error_history": map[string]any{
-			"kinds":   []any{map[string]any{"label": "Queue expired"}, map[string]any{"label": "Link went down"}},
-			"minutes": []any{[]any{float64(time.Now().Add(-5 * time.Minute).Unix()), 40.0, 0.0}, []any{float64(time.Now().Add(-4 * time.Minute).Unix()), 3.0, 1.0}},
+			"kinds":          []any{map[string]any{"label": "Queue expired"}, map[string]any{"label": "Link went down"}},
+			"minutes":        []any{[]any{float64(time.Now().Add(-5 * time.Minute).Unix()), 40.0, 0.0}, []any{float64(time.Now().Add(-4 * time.Minute).Unix()), 3.0, 1.0}},
 			"recovery_kinds": []any{map[string]any{"label": "Repair packets sent"}},
 			"recovery":       []any{[]any{float64(time.Now().Add(-5 * time.Minute).Unix()), 7.0}},
 			"stability":      []any{[]any{float64(time.Now().Add(-5 * time.Minute).Unix()), 55.0, 5.0, 0.0}},
@@ -169,5 +169,28 @@ func TestOnlyPostIsAccepted(t *testing.T) {
 	testServer().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/mcp", bytes.NewReader(nil)))
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Fatal("GET answered", rec.Code)
+	}
+}
+
+func TestBriefSummarisesWithoutAModel(t *testing.T) {
+	eng := netstate.New()
+	h := nethistory.New()
+	now := time.Now()
+	for i := 0; i < 30; i++ {
+		eng.Observe(testDoc(), now.Add(time.Duration(i)*time.Second))
+	}
+	b := Brief(Sources{Snapshot: testDoc, History: h, State: eng})
+	if b["headline"].(map[string]any)["level"] != "ok" {
+		t.Fatal("a calm connection must read ok", b["headline"])
+	}
+	if lines := b["lines"].([]map[string]any); len(lines) != 2 || lines[0]["name"] != "Ethernet" {
+		t.Fatal("lines", b["lines"])
+	}
+	if f := b["findings"].([]map[string]any); len(f) != 1 || f[0]["level"] != "ok" {
+		t.Fatal("findings", f)
+	}
+	txt := BriefText(Sources{Snapshot: testDoc, History: h, State: eng})
+	if strings.Contains(txt, "_series") || strings.Contains(txt, "traffic") || len(txt) > 3000 {
+		t.Fatal("model brief must be compact and series-free", len(txt))
 	}
 }

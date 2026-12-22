@@ -89,7 +89,12 @@ type Options struct {
 	Config   func() Config // read each time, so a changed key or model applies at once
 	StateDir string        // where follow-ups are kept ("" keeps them in memory)
 	NewLLM   func(Config) Completer
-	Now      func() time.Time
+	// Brief, BriefText and Series come from the data side: the sidebar summary, its compact form for the model, and a metric
+	// series for charts. Any may be nil.
+	Brief     func() map[string]any
+	BriefText func() string
+	Series    func(metric string, minutes int) ([][3]float64, error)
+	Now       func() time.Time
 	// MinGap is the least time between automatic runs.
 	MinGap time.Duration
 }
@@ -112,6 +117,10 @@ type Service struct {
 	lastAuto  time.Time
 	jobs      chan job
 	closed    chan struct{}
+
+	brief     func() map[string]any
+	briefText func() string
+	series    func(metric string, minutes int) ([][3]float64, error)
 }
 
 type job struct {
@@ -123,7 +132,7 @@ type job struct {
 // New returns a service. Call Run to start reacting to events.
 func New(o Options) *Service {
 	s := &Service{mcp: o.MCP, engine: o.Engine, cfg: o.Config, hub: newHub(), now: o.Now, minGap: o.MinGap,
-		newLLM: o.NewLLM, jobs: make(chan job, 16), closed: make(chan struct{})}
+		brief: o.Brief, briefText: o.BriefText, series: o.Series, newLLM: o.NewLLM, jobs: make(chan job, 16), closed: make(chan struct{})}
 	if s.now == nil {
 		s.now = time.Now
 	}
@@ -289,11 +298,22 @@ func (s *Service) onNotice(n netstate.Notice) {
 	case netstate.NoticeUpdate:
 		s.enqueue(job{incident: n.Incident, update: true})
 	case netstate.NoticeClosed:
+		// An incident the bond absorbed completely needs no model run and no card: it is in the incident list. Only
+		// partial or failed absorption is worth the user's attention.
 		in := n.Incident
-		if in.Severity == netstate.Critical || in.Closed.Sub(in.Opened) >= 10*time.Second || len(in.Events) >= 3 {
+		if verdictOf(in) != "absorbed" {
 			s.enqueue(job{incident: in})
 		}
 	}
+}
+
+func verdictOf(in *netstate.Incident) string {
+	if a, ok := in.Stats["absorption"].(map[string]any); ok {
+		if v, ok := a["verdict"].(string); ok {
+			return v
+		}
+	}
+	return "unknown"
 }
 
 func (s *Service) enqueue(j job) {

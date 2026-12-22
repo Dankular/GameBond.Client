@@ -630,6 +630,7 @@ func (e *Engine) summarise(in *Incident, doc map[string]any) {
 		"longest_full_outage_ms": longestOutage(in),
 		"ping_ok_targets_now":    pingOK(doc),
 	}
+	stats["absorption"] = absorption(in, stats)
 	in.Stats = stats
 	in.Hypotheses = e.hypotheses(in, doc)
 }

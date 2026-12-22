@@ -131,6 +131,9 @@ func TestAPeriodicSingleLineFaultIsNamedAndTheIncidentCloses(t *testing.T) {
 	if !found {
 		t.Fatal("the 30 s period was not found", in.Hypotheses)
 	}
+	if a := in.Stats["absorption"].(map[string]any); a["verdict"] != "absorbed" || a["line_failures"] != 5 {
+		t.Fatal("five single-line failures with the other line up must read as absorbed", a)
+	}
 	var opened, closed bool
 	for len(sub) > 0 {
 		switch (<-sub).Kind {
@@ -251,6 +254,9 @@ func TestInternetLostWhileLinesAreUp(t *testing.T) {
 	r.ping = 3
 	r.step(60)
 	in := r.e.Incidents(1)[0]
+	if a := in.Stats["absorption"].(map[string]any); a["verdict"] != "failed" {
+		t.Fatal("internet loss must read as not absorbed", a)
+	}
 	if in.Severity != Critical || !strings.Contains(kinds(in), InternetLost) || !strings.Contains(kinds(in), InternetBack) {
 		t.Fatal("internet loss not tracked", in.Severity, kinds(in))
 	}
