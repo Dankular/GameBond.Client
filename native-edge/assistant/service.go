@@ -25,6 +25,22 @@ type Post struct {
 	Title      string    `json:"title"`
 	Text       string    `json:"text"`
 	IncidentID uint64    `json:"incident_id,omitempty"`
+	// The report form of the post: what the sidebar draws.
+	Headline string     `json:"headline,omitempty"`
+	Facts    []Fact     `json:"facts,omitempty"`
+	Detail   string     `json:"detail,omitempty"`
+	Charts   []ChartRef `json:"charts,omitempty"`
+	Next     string     `json:"next,omitempty"`
+	Level    string     `json:"level,omitempty"` // ok, warn or bad
+}
+
+// reportPost builds a post from an agent report.
+func reportPost(kind, title string, r Report, incident uint64, level string) Post {
+	text := r.Headline
+	if r.Detail != "" {
+		text += "\n" + r.Detail
+	}
+	return Post{Kind: kind, Title: title, Text: text, IncidentID: incident, Headline: r.Headline, Facts: r.Facts, Detail: r.Detail, Charts: r.Charts, Next: r.Next, Level: level}
 }
 
 // Hub keeps the newest posts and streams new ones to open sidebars.
@@ -229,7 +245,11 @@ func (s *Service) Chat(ctx context.Context, question string, emit func(Event)) e
 	hist := append(append([]Message(nil), s.history...), Message{Role: "user", Content: question})
 	s.histMu.Unlock()
 	hist = trim(hist)
-	added, _, err := s.runAgent(ctx, cfg, hist, runContext{}, emit)
+	added, text, err := s.runAgent(ctx, cfg, hist, runContext{}, emit)
+	if err == nil {
+		rep := parseReport(text)
+		emit(Event{Type: "report", Report: &rep})
+	}
 	// keep the exchange even on error so the next question has the context; drop a dangling tool call
 	for len(added) > 0 && (added[len(added)-1].Role == "tool" || len(added[len(added)-1].ToolCalls) > 0) && err != nil {
 		added = added[:len(added)-1]
@@ -310,6 +330,8 @@ func (s *Service) onNotice(n netstate.Notice) {
 		in := n.Incident
 		if verdictOf(in) != "absorbed" {
 			s.enqueue(job{incident: in})
+		} else if p, ok := handledPost(in); ok {
+			s.hub.Publish(p) // a compact line in the report, no model run
 		}
 	}
 }
@@ -407,7 +429,12 @@ func (s *Service) runJob(ctx context.Context, j job) {
 			s.engine.SetAnalysis(inc, t, s.now())
 		}
 	}
-	s.hub.Publish(Post{Kind: "analysis", Title: title, Text: text, IncidentID: inc})
+	rep := parseReport(text)
+	level := "warn"
+	if in := s.engine.Incident(inc); in != nil && verdictOf(in) == "failed" {
+		level = "bad"
+	}
+	s.hub.Publish(reportPost("analysis", title, rep, inc, level))
 	s.remember(title, text)
 }
 
@@ -438,18 +465,19 @@ func (s *Service) runFollowup(ctx context.Context, cfg Config, f Followup) {
 		}
 		return
 	}
-	status, body := parseStatus(text)
+	rep := parseReport(text)
+	status, body := rep.Status, text
 	switch status {
 	case "resolved":
 		s.sched.CancelRoot(f.Root)
-		s.hub.Publish(Post{Kind: "resolved", Title: "Resolved: " + title, Text: body, IncidentID: f.IncidentID})
+		s.hub.Publish(reportPost("resolved", "Resolved: "+title, rep, f.IncidentID, "ok"))
 		s.remember("Resolved: "+title, body)
 	case "worse":
-		s.hub.Publish(Post{Kind: "escalation", Title: "Getting worse: " + title, Text: body, IncidentID: f.IncidentID})
+		s.hub.Publish(reportPost("escalation", "Getting worse: "+title, rep, f.IncidentID, "bad"))
 		s.remember("Getting worse: "+title, body)
 	default:
 		if !s.sched.OpenInRoot(f.Root) { // nothing further is planned: say where it stands
-			s.hub.Publish(Post{Kind: "unresolved", Title: "Still open: " + title, Text: body, IncidentID: f.IncidentID})
+			s.hub.Publish(reportPost("unresolved", "Still open: "+title, rep, f.IncidentID, "warn"))
 			s.remember("Still open: "+title, body)
 		}
 	}
@@ -549,6 +577,37 @@ func (s *Service) postInsights() {
 				continue
 			}
 		}
-		s.hub.Publish(Post{Kind: "insight", Title: in.Title, Text: in.Text})
+		p := Post{Kind: "insight", Title: in.Title, Text: in.Text, Headline: in.Headline, Detail: in.Text, Level: map[sensors.Level]string{sensors.Info: "ok", sensors.Notable: "warn", sensors.Concerning: "bad"}[in.Level]}
+		for _, f := range in.Facts {
+			p.Facts = append(p.Facts, Fact{Label: f.Label, Value: f.Value, Level: f.Level})
+		}
+		if len(p.Facts) > 0 {
+			p.Detail = "" // the figures say it; the headline is enough
+		}
+		s.hub.Publish(p)
 	}
+}
+
+// handledPost is the one-line record of an incident the bond absorbed completely, built from the numbers alone.
+func handledPost(in *netstate.Incident) (Post, bool) {
+	a, ok := in.Stats["absorption"].(map[string]any)
+	if !ok {
+		return Post{}, false
+	}
+	failures, _ := a["line_failures"].(int)
+	if failures == 0 {
+		return Post{}, false
+	}
+	exposed, _ := a["time_without_redundancy_ms"].(int64)
+	longest, _ := in.Stats["longest_line_down_ms"].(float64)
+	d := func(ms float64) string {
+		if ms >= 1000 {
+			return fmt.Sprintf("%.1f s", ms/1000)
+		}
+		return fmt.Sprintf("%.0f ms", ms)
+	}
+	return Post{Kind: "handled", Title: fmt.Sprintf("Incident %d", in.ID), IncidentID: in.ID, Level: "ok",
+		Headline: fmt.Sprintf("%d line failure(s) absorbed, nothing lost.", failures),
+		Facts:    []Fact{{Label: "Failures", Value: fmt.Sprint(failures)}, {Label: "On one line", Value: d(float64(exposed)), Level: "ok"}, {Label: "Slowest recovery", Value: d(longest), Level: "ok"}, {Label: "Lost for good", Value: "0", Level: "ok"}},
+		Text:     fmt.Sprintf("%d line failure(s) absorbed", failures)}, true
 }

@@ -200,7 +200,7 @@ func TestChatRunsToolsThenAnswers(t *testing.T) {
 	if err := s.Chat(context.Background(), "which exit?", func(e Event) { steps = append(steps, e.Type+":"+e.Name) }); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(steps, " ") != "tool:current_time tool_result:current_time text:" {
+	if strings.Join(steps, " ") != "tool:current_time tool_result:current_time text: report:" {
 		t.Fatal("steps", steps)
 	}
 	last := llm.seen[1]
@@ -479,5 +479,35 @@ func TestToolBudgetIsEnforced(t *testing.T) {
 	}
 	if ran != maxToolCalls || refused != 2 {
 		t.Fatal("budget", ran, refused)
+	}
+}
+
+func TestReportParsing(t *testing.T) {
+	r := parseReport("HEADLINE: Stable: every failure was absorbed.\nFACTS: Lost for good: 0 [ok] | Recovery: 480 ms | Failures: 6 in 1 h (warn) | a | b: 1 | c: 2\nDETAIL: Line 0 recovered fast.\n- second point\nCHART: rtt_ms.0 60\nCHART: down_mbps.0 9999\nCHART: x 5\nNEXT:\nSTATUS: resolved")
+	if r.Headline != "Stable: every failure was absorbed." || len(r.Facts) != 4 || r.Facts[0].Level != "ok" || r.Facts[1].Level != "" || r.Facts[2].Level != "warn" || r.Facts[2].Label != "Failures" {
+		t.Fatal("headline or facts", r)
+	}
+	if len(r.Charts) != 2 || r.Charts[0].Minutes != 60 || r.Charts[1].Minutes != 360 {
+		t.Fatal("charts clamp and cap at two", r.Charts)
+	}
+	if !strings.Contains(r.Detail, "Line 0") || !strings.Contains(r.Detail, "second point") || r.Next != "" || r.Status != "resolved" {
+		t.Fatal("detail/next/status", r)
+	}
+	loose := parseReport("Ethernet is fine.\nIt dropped twice and recovered.")
+	if loose.Headline != "Ethernet is fine." || !strings.Contains(loose.Detail, "recovered") {
+		t.Fatal("a reply that ignores the form must still read", loose)
+	}
+	legacy := parseReport("Stable.\n{{chart rtt_ms.1 30}}")
+	if len(legacy.Charts) != 1 || legacy.Charts[0].Metric != "rtt_ms.1" {
+		t.Fatal("old chart directive", legacy)
+	}
+}
+
+func TestAnAbsorbedIncidentIsOneCompactLineWithFigures(t *testing.T) {
+	in := &netstate.Incident{ID: 4, Stats: map[string]any{"longest_line_down_ms": 480.0,
+		"absorption": map[string]any{"verdict": "absorbed", "line_failures": 3, "time_without_redundancy_ms": int64(1500)}}}
+	p, ok := handledPost(in)
+	if !ok || p.Kind != "handled" || len(p.Facts) != 4 || p.Facts[1].Value != "1.5 s" || p.Facts[2].Value != "480 ms" || p.Level != "ok" {
+		t.Fatal(p, ok)
 	}
 }

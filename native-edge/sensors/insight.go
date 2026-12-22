@@ -16,12 +16,21 @@ type Followup struct {
 	Sensor      string // the sensor the re-check is mostly about
 }
 
+// Fact is one figure of an insight, shown as a tile.
+type Fact struct {
+	Label string `json:"label"`
+	Value string `json:"value"`
+	Level string `json:"level,omitempty"`
+}
+
 // Insight is a conclusion drawn from evidence across sensors by plain rules, with no model involved.
 type Insight struct {
 	Key      string    `json:"key"`
 	At       time.Time `json:"at"`
 	Level    Level     `json:"level"`
 	Title    string    `json:"title"`
+	Headline string    `json:"headline,omitempty"` // the one-line verdict; defaults to Title
+	Facts    []Fact    `json:"facts,omitempty"`
 	Text     string    `json:"text"`
 	Evidence []uint64  `json:"evidence,omitempty"` // board ids the conclusion rests on
 	Followup *Followup `json:"-"`
@@ -58,6 +67,9 @@ func (m *Manager) Insights(now time.Time) []Insight {
 		}
 		m.seen[in.Key] = now
 		in.At = now
+		if in.Headline == "" {
+			in.Headline = in.Title
+		}
 		out = append(out, in)
 	}
 	return out
@@ -210,7 +222,16 @@ func ruleDigest(ev []Evidence, now time.Time) []Insight {
 	if failures == 0 || concerning > 0 {
 		return nil // nothing to report, or the specific insights already say it
 	}
-	return []Insight{{Key: "digest", Level: Info, Title: "Last 30 minutes",
+	lost := Fact{Label: "Lost for good", Value: "0", Level: "ok"}
+	facts := []Fact{{Label: "Line failures", Value: fmt.Sprint(failures)}, {Label: "Recovery median", Value: dur(percentile(rec, .5)), Level: "ok"}, {Label: "95% within", Value: dur(percentile(rec, .95)), Level: "ok"}, lost}
+	return []Insight{{Key: "digest", Level: Info, Title: "Last 30 minutes", Headline: fmt.Sprintf("%d line failure(s), all absorbed.", failures), Facts: facts,
 		Text: fmt.Sprintf("%d line failure(s), all absorbed: nothing lost for good and no moment without a line. Recovery median %.0f ms, 95%% within %.0f ms.%s",
 			failures, percentile(rec, .5), percentile(rec, .95), map[bool]string{true: fmt.Sprintf(" %d other item(s) worth a look.", notable), false: ""}[notable > 0])}}
+}
+
+func dur(ms float64) string {
+	if ms >= 1000 {
+		return fmt.Sprintf("%.1f s", ms/1000)
+	}
+	return fmt.Sprintf("%.0f ms", ms)
 }
