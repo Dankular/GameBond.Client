@@ -11,6 +11,7 @@ import (
 
 	"gamebond.local/nativeedge/assistant"
 	"gamebond.local/nativeedge/atomicio"
+	"gamebond.local/nativeedge/homenet"
 	"gamebond.local/nativeedge/mcpserver"
 	"gamebond.local/nativeedge/nethistory"
 	"gamebond.local/nativeedge/netstate"
@@ -34,6 +35,7 @@ type assistantHost struct {
 	devView    []any
 	alertQ     chan assistant.Post
 	packets    *packets.Analyzer
+	homenet    *homenet.Watcher
 }
 
 func newAssistantHost(abs func(string) string, configPath string) *assistantHost {
@@ -44,6 +46,9 @@ func newAssistantHost(abs func(string) string, configPath string) *assistantHost
 	h.sensors = sensors.NewManager(h.state)
 	h.packets = packets.New()
 	h.sensors.Register(sensors.NewPacketSensor(h.packets))
+	// HomeNet is found next to the client root and called on loopback only; the watcher polls in its own goroutine.
+	h.homenet = homenet.NewWatcher(homenet.New(homenet.DefaultConfig(abs("."))), 30*time.Second)
+	h.sensors.Register(sensors.NewHomeNetSensor(h.homenet, abs(filepath.Join(".runtime", "service-map.json"))))
 	h.history.Load(h.histPath)
 	return h
 }
@@ -109,7 +114,7 @@ func (h *assistantHost) DrainAlerts() []assistant.Post {
 // Start runs the agent and the history saver and returns the handlers the dashboard mounts: /mcp for MCP clients (the
 // agent calls the same tools in-process) and /api/assistant/ for the sidebar.
 func (h *assistantHost) Start(ctx context.Context, sample func() map[string]any, logLines func() []string) map[string]http.Handler {
-	src := mcpserver.Sources{Snapshot: sample, Log: logLines, OutageDir: h.abs(filepath.Join(".runtime", "outages")), History: h.history, State: h.state, Sensors: h.sensors, Packets: h.packets}
+	src := mcpserver.Sources{Snapshot: sample, Log: logLines, OutageDir: h.abs(filepath.Join(".runtime", "outages")), History: h.history, State: h.state, Sensors: h.sensors, Packets: h.packets, HomeNet: h.homenet.Client(), ServiceMapPath: h.abs(filepath.Join(".runtime", "service-map.json"))}
 	// The redaction setting is read per call, so changing it in the config applies at once.
 	redact := func(s string) string {
 		if h.config().Redact {
@@ -135,6 +140,7 @@ func (h *assistantHost) Start(ctx context.Context, sample func() map[string]any,
 		},
 		StateDir: h.abs(filepath.Join(".runtime", "assistant"))})
 	go svc.Run(ctx)
+	go h.homenet.Run(ctx)
 	go func() { // security cards also become balloons: the person may not have the panel open
 		ch, cancel := svc.Hub().Subscribe()
 		defer cancel()
@@ -167,7 +173,7 @@ func (h *assistantHost) Start(ctx context.Context, sample func() map[string]any,
 			}
 		}
 	}()
-	return map[string]http.Handler{"/mcp": srv, "/api/assistant/": svc.Handler()}
+	return map[string]http.Handler{"/mcp": srv, "/api/assistant/": svc.Handler(), "/api/homenet/": h.homenetHandler()}
 }
 
 // config reads the client config and the opencode provider each time, so a changed key or model applies to the next question.

@@ -63,6 +63,7 @@ func (m *Manager) Insights(now time.Time) []Insight {
 	all = append(all, rulePeriodicSender(ev)...)
 	all = append(all, ruleWeakLine(ev)...)
 	all = append(all, ruleSecurity(ev)...)
+	all = append(all, ruleHomeNet(ev)...)
 	all = append(all, ruleDigest(ev, now)...)
 	var out []Insight
 	for _, in := range all {
@@ -70,6 +71,8 @@ func (m *Manager) Insights(now time.Time) []Insight {
 		switch {
 		case strings.HasPrefix(in.Key, "digest"):
 			cool = Window
+		case strings.HasPrefix(in.Key, "homenet:"):
+			cool = time.Hour
 		case strings.HasPrefix(in.Key, "security:"):
 			cool = time.Hour
 		case strings.HasPrefix(in.Key, "weak"):

@@ -115,3 +115,6 @@ func (w *Watcher) set(s Snapshot) {
 	w.snap = s
 	w.mu.Unlock()
 }
+
+// Inject replaces the snapshot; for tests of the code that reads it.
+func (w *Watcher) Inject(s Snapshot) { w.set(s) }

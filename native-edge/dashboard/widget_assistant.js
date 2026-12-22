@@ -42,9 +42,9 @@ const tab=el('button');tab.id='asst-tab';tab.title='Network';const badge=el('spa
 const panel=el('aside');panel.id='asst';panel.setAttribute('aria-label','Network report');
 const head=el('header'),sub=el('span'),pro=el('button','mini'),close=el('button','mini','\u00d7');close.setAttribute('aria-label','Close');pro.title='Let the client investigate and write updates on its own';head.append(el('b','','Network'),sub,pro,close);
 const body=el('div');body.id='asst-body';
-const heroBox=el('div'),tilesBox=el('div','tiles'),invBox=el('div','invs'),linesBox=el('div'),sensBox=el('div'),answerBox=el('div'),feedHead=el('div','sec'),feed=el('div');feed.style.cssText='display:flex;flex-direction:column;gap:8px';
+const heroBox=el('div'),tilesBox=el('div','tiles'),invBox=el('div','invs'),linesBox=el('div'),homeBox=el('div'),sensBox=el('div'),answerBox=el('div'),feedHead=el('div','sec'),feed=el('div');feed.style.cssText='display:flex;flex-direction:column;gap:8px';
 feedHead.append(el('span','','Updates'));answerBox.style.cssText='display:flex;flex-direction:column;gap:8px';
-body.append(heroBox,tilesBox,invBox,linesBox,sensBox,answerBox,feedHead,feed);
+body.append(heroBox,tilesBox,invBox,linesBox,homeBox,sensBox,answerBox,feedHead,feed);
 const ask=el('div');ask.id='asst-ask';const chips=el('div');chips.id='asst-chips';const form=el('form'),box=el('input'),send=el('button','','Ask');box.placeholder='Ask about the network\u2026';box.setAttribute('aria-label','Question');send.type='submit';form.append(box,send);ask.append(chips,form);
 panel.append(head,body,ask);document.body.append(tab,panel);
 let unread=0,lastPost=0,busy=false,status={};
@@ -63,6 +63,24 @@ const nm=el('div','nm',l.name);nm.appendChild(el('small','',l.state+(l.failures_
 const big=el('b','',fmt(l.rtt_ms,0));big.appendChild(el('small','',' ms'));r.append(d,nm,big,spark(l.rtt_series,'#0f7ae5',120,26));linesBox.appendChild(r)}
 sensBox.replaceChildren();if((b.sensors||[]).length){const sn=el('div','sens');for(const x of b.sensors){const c=el('button','sen'),d=el('i');d.style.background=x.concerning?COL.bad:x.notable?COL.warn:x.info?COL.ok:'#b8bec7';c.append(d,el('span','',x.name));c.type='button';c.title=x.role+(x.latest?' \u2014 '+x.latest:'');c.onclick=()=>doAsk('What does the '+x.name+' sensor show?');sn.appendChild(c)}sensBox.appendChild(sn)}}
 async function loadBrief(){try{renderBrief(await call('brief'))}catch(e){}}
+async function hn(p){const r=await fetch('/api/homenet/'+p,{headers:H});if(!r.ok)throw new Error((await r.text()).trim()||r.status);return r.json()}
+const STATE={online:COL.ok,offline:COL.bad};
+const noteEl=t=>{const n=el('div','',t);n.style.cssText='color:var(--mut);font-size:12px;padding:4px 0';return n};
+async function loadHome(){
+const wrap=el('div');wrap.append(el('div','sec','Home network'));
+let ov=null,devs=[],svc=null,cl=null;
+try{[ov,devs]=await Promise.all([hn('overview'),hn('devices')])}catch(e){wrap.append(noteEl('HomeNet is not running, so routers, the dish and end devices are not shown. Start it with HomeNet\\scripts\\start-api.ps1.'))}
+try{svc=await hn('service-map')}catch(e){}
+if(ov){
+const al=(ov.active_alerts||[]);const t=el('div','tiles');
+t.appendChild(tile('Infrastructure',String((ov.infrastructure||{}).count??devs.length),((ov.infrastructure||{}).unreachable||[]).length?'bad':'ok'));
+t.appendChild(tile('Devices online',(ov.clients||{}).online+' / '+(ov.clients||{}).count,'ok'));
+t.appendChild(tile('HomeNet alerts',String(al.length),al.length?'warn':'ok'));wrap.appendChild(t);
+const at={};for(const s of (svc&&svc.services)||[])at[s.role]=s;
+const list=el('div');for(const d of devs){const r=el('div','lrow'),i=el('i');i.style.background=STATE[d.state]||'#b8bec7';r.append(i,el('span','',(d.name||d.id)+' \u00b7 '+(d.kind||'')),el('small','',d.state||''));list.appendChild(r)}wrap.appendChild(list)}
+if(svc&&(svc.services||[]).length){const d=el('details'),s=el('summary','','Where GameBond found them');const l=el('div');for(const x of svc.services){const r=el('div','lrow');r.append(el('i'),el('span','',x.title),el('small','',x.addr+' \u00b7 '+(x.via==='lan'?'bridged LAN':'PC network')+(x.previous?' \u00b7 moved from '+x.previous:'')));l.appendChild(r)}for(const k in (svc.missing||{})){const r=el('div','lrow');r.append(el('i'),el('span','',k),el('small','','not found'));l.appendChild(r)}d.append(s,l);wrap.appendChild(d)}
+if(ov){const d=el('details'),s=el('summary','','End devices');d.append(s);d.addEventListener('toggle',async()=>{if(!d.open||d.dataset.done)return;d.dataset.done='1';try{cl=await hn('clients');const l=el('div');for(const c of (cl.clients||[]).slice(0,60)){const r=el('div','lrow'),i=el('i');const on=['online','connected','active'].includes(String(c.state||c.status||'').toLowerCase());i.style.background=on?COL.ok:'#b8bec7';r.append(i,el('span','',c.display_name||c.default_name||c.mac||c.id),el('small','',[].concat(c.ips||c.ip||[]).join(', ')));l.appendChild(r)}d.appendChild(l)}catch(e){d.appendChild(noteEl('Could not load the device list.'))}});wrap.appendChild(d)}
+homeBox.replaceChildren(wrap)}
 function renderStatus(){sub.textContent=status.ready?(status.model+' \u00b7 '+status.gateway):(status.problem||'not ready');pro.textContent=status.proactive?'Auto-updates: on':'Auto-updates: off';pro.classList.toggle('on',!!status.proactive);send.disabled=busy||!status.ready;
 invBox.replaceChildren();for(const c of status.investigating||[]){const r=el('div','inv'+(c.running?' run':'')),d=el('i'),t=el('span','',c.title),w=el('small','',c.running?'checking now':c.next?'next check '+new Date(c.next).toLocaleTimeString().slice(0,5):'');r.title='Being investigated'+(c.sensor?' with the '+c.sensor+' sensor':'')+'. Click to ask where it stands.';r.append(d,t,w);r.onclick=()=>doAsk('Where does the investigation \u201c'+c.title+'\u201d stand?');invBox.appendChild(r)}}
 async function loadStatus(){try{status=await call('status');renderStatus()}catch(e){sub.textContent=e.message}}
@@ -99,6 +117,8 @@ pro.onclick=async()=>{try{status=await call('proactive','POST',{on:!status.proac
 tab.onclick=()=>{panel.classList.toggle('open');if(panel.classList.contains('open')){unread=0;badge.hidden=true;loadBrief();loadStatus();box.focus()}};
 close.onclick=()=>panel.classList.remove('open');
 setInterval(()=>{if(panel.classList.contains('open')){loadBrief();loadStatus()}},5000);
+setInterval(()=>{if(panel.classList.contains('open'))loadHome()},30000);
+tab.addEventListener('click',()=>setTimeout(loadHome,300));
 async function follow(){for(;;){try{const res=await fetch('/api/assistant/stream?since='+lastPost,{headers:H});if(!res.ok)throw new Error(res.status);await readSSE(res,(ev,p)=>{if(ev==='post'&&p.id>lastPost){lastPost=p.id;showPost(p)}})}catch(e){}await new Promise(r=>setTimeout(r,5000))}}
 loadStatus().then(follow);loadBrief();
 })();
