@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -12,9 +13,10 @@ import (
 
 // fakeNet serves canned front pages by address.
 type fakeNet struct {
-	mu    sync.Mutex
-	pages map[string]string // "10.78.0.11:80" -> body
-	dials int
+	mu     sync.Mutex
+	pages  map[string]string // "10.78.0.11:80" -> body for GET /
+	byPath map[string]string // "10.78.0.11:80" -> body for GET /webpages/index.html (defaults to pages)
+	dials  int
 }
 
 func (f *fakeNet) dial(_ context.Context, _ Via, to netip.AddrPort) (net.Conn, error) {
@@ -29,7 +31,14 @@ func (f *fakeNet) dial(_ context.Context, _ Via, to netip.AddrPort) (net.Conn, e
 	go func() {
 		defer b.Close()
 		buf := make([]byte, 512)
-		b.Read(buf)
+		n, _ := b.Read(buf)
+		if strings.Contains(string(buf[:n]), "GET /webpages/index.html") {
+			f.mu.Lock()
+			if alt, ok := f.byPath[to.String()]; ok {
+				body = alt
+			}
+			f.mu.Unlock()
+		}
 		fmt.Fprintf(b, "HTTP/1.0 200 OK\r\nServer: lighttpd\r\n\r\n%s", body)
 	}()
 	return a, nil
@@ -97,5 +106,31 @@ func TestDishIsRecognisedOnItsOwnSubnetAndPublicAddressesAreNeverProbed(t *testi
 	}
 	if _, err := m.Resolve(context.Background(), "archer"); err == nil {
 		t.Fatal("a public address must never be probed or matched")
+	}
+}
+
+func TestTPLinkRoutersAreToldApartFromTheirPages(t *testing.T) {
+	stub := "<html><head><meta http-equiv=\"refresh\" content=\"0; URL=/webpages/index.html\" /></head></html>"
+	fn := &fakeNet{pages: map[string]string{
+		"10.9.0.1:80": stub, // the line-0 router, reached from the PC's network
+		"10.9.0.9:80": stub, // the Archer, on the bridged LAN
+	}}
+	// the fake serves the same body for every path, so make the WR page carry its model when it is asked for index.html
+	fn.byPath = map[string]string{"10.9.0.1:80": "<title>Opening...</title> TL-WR3602BEv1 "}
+	now := time.Unix(1_800_000_000, 0)
+	cands := []Candidate{cand("10.9.0.1", "", ViaHost, ""), cand("10.9.0.9", "1c:61:b4:39:88:e8", ViaLAN, "Archer")}
+	m := New(Env{Candidates: func() []Candidate { return cands }, Dial: fn.dial, Now: func() time.Time { return now }}, HomeNetRoles())
+	a, err := m.Resolve(context.Background(), "archer")
+	if err != nil || a.Addr.String() != "10.9.0.9" {
+		t.Fatal("the Archer is the TP-Link UI that is not the WR3602BE, on a device called Archer:", a, err)
+	}
+	w, err := m.Resolve(context.Background(), "wr3602be")
+	if err != nil || w.Addr.String() != "10.9.0.1" || w.Via != ViaHost {
+		t.Fatal("the WR3602BE names itself on the page the stub points at:", w, err)
+	}
+	cands = []Candidate{cand("10.9.0.1", "", ViaHost, "")}
+	now = now.Add(5 * time.Minute)
+	if _, err := m.Resolve(context.Background(), "archer"); err == nil {
+		t.Fatal("a TP-Link UI with no Archer name, vendor or hardware address is not assumed to be the Archer")
 	}
 }

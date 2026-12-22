@@ -15,28 +15,31 @@ import (
 	"gamebond.local/nativeedge/svcmap"
 )
 
-// parseServiceTarget reads "svc:ROLE:PORT".
-func parseServiceTarget(target string) (role string, port uint16, isSvc bool, err error) {
+// parseServiceTarget reads "svc:ROLE:PORT" with an optional "|FALLBACK" (any other forward target) that is used when the
+// service cannot be found, so adopting a role never leaves a forward worse off than the address it had.
+func parseServiceTarget(target string) (role string, port uint16, fallback string, isSvc bool, err error) {
+	target, fallback, _ = strings.Cut(strings.TrimSpace(target), "|")
+	fallback = strings.TrimSpace(fallback)
 	rest, ok := strings.CutPrefix(strings.TrimSpace(target), "svc:")
 	if !ok {
-		return "", 0, false, nil
+		return "", 0, "", false, nil
 	}
 	i := strings.LastIndex(rest, ":")
 	if i <= 0 {
-		return "", 0, true, fmt.Errorf("bad service target %q (want svc:ROLE:PORT)", target)
+		return "", 0, "", true, fmt.Errorf("bad service target %q (want svc:ROLE:PORT)", target)
 	}
 	var n int
 	if _, e := fmt.Sscanf(rest[i+1:], "%d", &n); e != nil || n < 1 || n > 65535 {
-		return "", 0, true, fmt.Errorf("bad port in %q", target)
+		return "", 0, "", true, fmt.Errorf("bad port in %q", target)
 	}
 	known := false
 	for _, r := range svcmap.HomeNetRoles() {
 		known = known || r.Name == rest[:i]
 	}
 	if !known {
-		return "", 0, true, fmt.Errorf("unknown service role %q (archer, wr3602be, devolo, dish)", rest[:i])
+		return "", 0, "", true, fmt.Errorf("unknown service role %q (archer, wr3602be, devolo, dish)", rest[:i])
 	}
-	return rest[:i], uint16(n), true, nil
+	return rest[:i], uint16(n), fallback, true, nil
 }
 
 // newServiceMap builds the map over the live neighbor table and leases (the bridged LAN) and this PC's own private
@@ -156,13 +159,41 @@ func serviceCandidates(link *gvisorlink.Link) []svcmap.Candidate {
 	return out
 }
 
+// dialFallback dials a fallback forward target: "mac:AA:..:PORT", "host:ADDR:PORT" or "ADDR:PORT".
+func dialFallback(ctx context.Context, link *gvisorlink.Link, target string) (net.Conn, error) {
+	dctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if mac, port, isMAC, err := parseMACTarget(target); isMAC {
+		if err != nil {
+			return nil, err
+		}
+		var last error = fmt.Errorf("no known address for %s", mac)
+		for _, addr := range candidateAddrs(neighborEntries(link), dhcpView(link), mac) {
+			c, err := link.DialLAN(dctx, netip.AddrPortFrom(addr, port))
+			if err == nil {
+				return c, nil
+			}
+			last = err
+		}
+		return nil, last
+	}
+	to, direct, err := parseForwardTarget(target)
+	if err != nil {
+		return nil, err
+	}
+	if direct {
+		return (&net.Dialer{}).DialContext(dctx, "tcp", to.String())
+	}
+	return link.DialLAN(dctx, to)
+}
+
 // gameBondNet is the bond's own virtual networks (10.77.0.0/24 host side, 10.78.0.0/24 LAN side by default).
 func gameBondNet(a netip.Addr) bool {
 	b := a.As4()
 	return b[0] == 10 && (b[1] == 77 || b[1] == 78)
 }
 
-func acceptServiceForwards(ctx context.Context, ln net.Listener, link *gvisorlink.Link, m *svcmap.Map, role string, port uint16, logf func(string, ...any)) {
+func acceptServiceForwards(ctx context.Context, ln net.Listener, link *gvisorlink.Link, m *svcmap.Map, role string, port uint16, fallback string, logf func(string, ...any)) {
 	for {
 		c, err := ln.Accept()
 		if err != nil {
@@ -174,6 +205,14 @@ func acceptServiceForwards(ctx context.Context, ln net.Listener, link *gvisorlin
 			t, err := m.Resolve(rctx, role)
 			cancel()
 			if err != nil {
+				if fallback != "" {
+					if remote, ferr := dialFallback(ctx, link, fallback); ferr == nil {
+						logf("lan-forward: %v; using the configured fallback %s", err, fallback)
+						defer remote.Close()
+						pipeConns(c, remote)
+						return
+					}
+				}
 				logf("lan-forward: %v", err)
 				fmt.Fprintf(c, "HTTP/1.0 502 Bad Gateway\r\nContent-Type: text/plain\r\n\r\ncould not find the %s: %v\r\n", role, err)
 				return

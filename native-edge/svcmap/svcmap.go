@@ -52,6 +52,11 @@ type Probe struct {
 	Title  string
 	Body   string // first few KB, lower-cased for matching
 	Cert   string // subject common name when TLS
+	// What the candidate is called and its hardware address, so a rule can combine what it answered with what is known.
+	MAC, Name, Vendor string
+	// TPLink is set when the front page is the TP-Link web UI stub (a redirect to /webpages/index.html); the page it
+	// redirects to has been fetched and is part of Body.
+	TPLink bool
 }
 
 // Role is a service to find.
@@ -335,7 +340,7 @@ var titleRe = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
 
 // probe connects, and for web ports reads the first part of the front page. It never sends credentials.
 func (m *Map) probe(ctx context.Context, c Candidate, port int) Probe {
-	p := Probe{Addr: c.Addr, Via: c.Via, Port: port}
+	p := Probe{Addr: c.Addr, Via: c.Via, Port: port, MAC: strings.ToLower(c.MAC), Name: strings.ToLower(c.Name), Vendor: strings.ToLower(c.Vendor)}
 	dctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
 	conn, err := m.env.Dial(dctx, c.Via, netip.AddrPortFrom(c.Addr, uint16(port)))
@@ -381,8 +386,41 @@ func (m *Map) probe(ctx context.Context, c Candidate, port int) Probe {
 			p.Title = strings.TrimSpace(mt[1])
 		}
 		p.Body = strings.ToLower(raw)
+		// TP-Link's front page is only a redirect; the model is on the page it points at.
+		if strings.Contains(p.Body, "url=/webpages/index.html") {
+			p.TPLink = true
+			if more := m.fetch(ctx, c, port, "/webpages/index.html"); more != "" {
+				p.Body += "\n" + strings.ToLower(more)
+			}
+		}
 	}
 	return p
+}
+
+// fetch reads one more page from the same candidate on a new connection (plain GET, no credentials).
+func (m *Map) fetch(ctx context.Context, c Candidate, port int, path string) string {
+	dctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	conn, err := m.env.Dial(dctx, c.Via, netip.AddrPortFrom(c.Addr, uint16(port)))
+	if err != nil {
+		return ""
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(2 * probeTimeout))
+	var rw io.ReadWriter = conn
+	if port == 443 || port == 8443 {
+		tc := tls.Client(conn, &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS10})
+		if tc.HandshakeContext(dctx) != nil {
+			return ""
+		}
+		rw = tc
+	}
+	fmt.Fprintf(rw, "GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: gamebond-service-map\r\nConnection: close\r\n\r\n", path, c.Addr)
+	raw, _ := io.ReadAll(io.LimitReader(rw, 16384))
+	if i := strings.Index(string(raw), "\r\n\r\n"); i >= 0 {
+		return string(raw[i+4:])
+	}
+	return string(raw)
 }
 
 // Snapshot is the published picture.

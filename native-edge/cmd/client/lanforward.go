@@ -53,7 +53,7 @@ func startLANForwards(ctx context.Context, link *gvisorlink.Link, dir string, lo
 			logf("lan-forward: ignored %q (want listen=target)", line)
 			continue
 		}
-		if role, port, isSvc, err := parseServiceTarget(target); isSvc {
+		if role, port, fallback, isSvc, err := parseServiceTarget(target); isSvc {
 			if err != nil {
 				logf("lan-forward: ignored %q: %v", line, err)
 				continue
@@ -63,7 +63,7 @@ func startLANForwards(ctx context.Context, link *gvisorlink.Link, dir string, lo
 			}
 			if ln := listenForward(ctx, strings.TrimSpace(listen), line, logf); ln != nil {
 				logf("lan-forward: %s -> service %s port %d (found by what it answers, wherever it is)", ln.Addr(), role, port)
-				go acceptServiceForwards(ctx, ln, link, services, role, port, logf)
+				go acceptServiceForwards(ctx, ln, link, services, role, port, fallback, logf)
 			}
 			continue
 		}

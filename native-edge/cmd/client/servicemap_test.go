@@ -6,15 +6,15 @@ import (
 )
 
 func TestParseServiceTarget(t *testing.T) {
-	r, p, ok, err := parseServiceTarget("svc:archer:443")
-	if !ok || err != nil || r != "archer" || p != 443 {
-		t.Fatal(r, p, ok, err)
+	r, p, fb, ok, err := parseServiceTarget("svc:archer:443 | mac:1c:61:b4:39:88:e8:443")
+	if !ok || err != nil || r != "archer" || p != 443 || fb != "mac:1c:61:b4:39:88:e8:443" {
+		t.Fatal(r, p, fb, ok, err)
 	}
-	if _, _, ok, _ := parseServiceTarget("mac:aa:bb:cc:dd:ee:ff:80"); ok {
+	if _, _, _, ok, _ := parseServiceTarget("mac:aa:bb:cc:dd:ee:ff:80"); ok {
 		t.Fatal("not a service target")
 	}
 	for _, bad := range []string{"svc:archer", "svc:nope:80", "svc:archer:0", "svc:archer:x"} {
-		if _, _, ok, err := parseServiceTarget(bad); !ok || err == nil {
+		if _, _, _, ok, err := parseServiceTarget(bad); !ok || err == nil {
 			t.Fatal("must be refused:", bad, err)
 		}
 	}
