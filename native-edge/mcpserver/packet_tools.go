@@ -26,7 +26,7 @@ func packetTools(src Sources) []Tool {
 				if err := decode(a, &q); err != nil {
 					return nil, err
 				}
-				return src.Packets.Query(q), nil
+				return map[string]any{"scope": "Flows cover only what the netstack terminates itself: applications on this PC and sessions it routes. A device on the bridged LAN (a console, a phone, a TV) is switched at layer 2, so having no flow means it is idle or bridged, NOT that its traffic bypasses GameBond. Its measured traffic is bytes_up and bytes_down in lan_devices. Never conclude that a device avoids GameBond, or that its activity is unmeasured, from missing flows alone.", "result": src.Packets.Query(q)}, nil
 			}},
 		{Name: "packet_findings", Description: "What the packet expert's rules flag in the flow table right now, each with the device, the target and the reason: scan-like fan-out (many destinations, mostly refused), port sweeps, one-sided uploads, remote-access ports and timer-regular check-ins. An empty list means none of the rules fired; it does not prove the traffic is benign.",
 			Schema: schema(map[string]any{}),
