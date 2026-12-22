@@ -66,20 +66,31 @@ async function loadBrief(){try{renderBrief(await call('brief'))}catch(e){}}
 async function hn(p){const r=await fetch('/api/homenet/'+p,{headers:H});if(!r.ok)throw new Error((await r.text()).trim()||r.status);return r.json()}
 const STATE={online:COL.ok,offline:COL.bad};
 const noteEl=t=>{const n=el('div','',t);n.style.cssText='color:var(--mut);font-size:12px;padding:4px 0';return n};
+function lanList(lan){const box=el('div');if(!lan||!(lan.rows||[]).length){box.append(noteEl('No devices to show yet.'));return box}
+const rows=lan.rows,gap=rows.filter(r=>r.mismatch).length;
+const head=el('div','',rows.filter(r=>r.state==='online').length+' of '+rows.length+' devices online'+(gap?' \u00b7 '+gap+' known to only one of GameBond and HomeNet':''));head.style.cssText='color:var(--mut);font-size:12px;padding:4px 0';box.append(head);
+for(const r of rows){const row=el('div','lrow'),i=el('i');i.style.background=r.state==='online'?COL.ok:'#b8bec7';
+const who=el('span','',r.name+(r.infra?' \u00b7 '+(r.role||'infrastructure'):''));
+const bits=[r.ip,r.vendor].filter(Boolean).join(' \u00b7 ');row.append(i,who,el('small','',bits));
+row.title=(r.mac?'MAC '+r.mac+'\n':'')+'GameBond: '+(r.in_gamebond?'sees it':'does not see it')+'\nHomeNet: '+(r.in_homenet?'knows it':'does not list it')+(r.name_from?'\nName from '+r.name_from:'');
+box.append(row);
+if(r.notes){const n=el('div','',r.notes);n.style.cssText='color:var(--mut);font-size:11px;padding:0 0 2px 18px';box.append(n)}
+if(r.mismatch){const n=el('div','',r.mismatch);n.style.cssText='color:'+COL.warn+';font-size:11px;padding:0 0 2px 18px';box.append(n)}}
+return box}
 async function loadHome(){
 const wrap=el('div');wrap.append(el('div','sec','Home network'));
-let ov=null,devs=[],svc=null,cl=null;
+let ov=null,devs=[],svc=null,lan=null;
 try{[ov,devs]=await Promise.all([hn('overview'),hn('devices')])}catch(e){wrap.append(noteEl('Home network is starting up with the client. Routers, the dish and end devices appear here in a moment.'));setTimeout(()=>{if(panel.classList.contains('open'))loadHome()},3000)}
 try{svc=await hn('service-map')}catch(e){}
+try{lan=await hn('lan')}catch(e){}
 if(ov){
 const al=(ov.active_alerts||[]);const t=el('div','tiles');
 t.appendChild(tile('Infrastructure',String((ov.infrastructure||{}).count??devs.length),((ov.infrastructure||{}).unreachable||[]).length?'bad':'ok'));
 t.appendChild(tile('Devices online',(ov.clients||{}).online+' / '+(ov.clients||{}).count,'ok'));
 t.appendChild(tile('HomeNet alerts',String(al.length),al.length?'warn':'ok'));wrap.appendChild(t);
 const at={};for(const s of (svc&&svc.services)||[])at[s.role]=s;
-const list=el('div');for(const d of devs){const r=el('div','lrow'),i=el('i');i.style.background=STATE[d.state]||'#b8bec7';r.append(i,el('span','',(d.name||d.id)+' \u00b7 '+(d.kind||'')),el('small','',d.state||''));list.appendChild(r)}wrap.appendChild(list)}
+wrap.appendChild(lanList(lan))}
 if(svc&&(svc.services||[]).length){const d=el('details'),s=el('summary','','Where GameBond found them');const l=el('div');for(const x of svc.services){const r=el('div','lrow');r.append(el('i'),el('span','',x.title),el('small','',x.addr+' \u00b7 '+(x.via==='lan'?'bridged LAN':'PC network')+(x.previous?' \u00b7 moved from '+x.previous:'')));l.appendChild(r)}for(const k in (svc.missing||{})){const r=el('div','lrow');r.append(el('i'),el('span','',k),el('small','','not found'));l.appendChild(r)}d.append(s,l);wrap.appendChild(d)}
-if(ov){const d=el('details'),s=el('summary','','End devices');d.append(s);d.addEventListener('toggle',async()=>{if(!d.open||d.dataset.done)return;d.dataset.done='1';try{cl=await hn('clients');const l=el('div');for(const c of (cl.clients||[]).slice(0,60)){const r=el('div','lrow'),i=el('i');const on=['online','connected','active'].includes(String(c.state||c.status||'').toLowerCase());i.style.background=on?COL.ok:'#b8bec7';r.append(i,el('span','',c.display_name||c.default_name||c.mac||c.id),el('small','',[].concat(c.ips||c.ip||[]).join(', ')));l.appendChild(r)}d.appendChild(l)}catch(e){d.appendChild(noteEl('Could not load the device list.'))}});wrap.appendChild(d)}
 homeBox.replaceChildren(wrap)}
 function renderStatus(){sub.textContent=status.ready?(status.model+' \u00b7 '+status.gateway):(status.problem||'not ready');pro.textContent=status.proactive?'Auto-updates: on':'Auto-updates: off';pro.classList.toggle('on',!!status.proactive);send.disabled=busy||!status.ready;
 invBox.replaceChildren();for(const c of status.investigating||[]){const r=el('div','inv'+(c.running?' run':'')),d=el('i'),t=el('span','',c.title),w=el('small','',c.running?'checking now':c.next?'next check '+new Date(c.next).toLocaleTimeString().slice(0,5):'');r.title='Being investigated'+(c.sensor?' with the '+c.sensor+' sensor':'')+'. Click to ask where it stands.';r.append(d,t,w);r.onclick=()=>doAsk('Where does the investigation \u201c'+c.title+'\u201d stand?');invBox.appendChild(r)}}

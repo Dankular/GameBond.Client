@@ -26,6 +26,7 @@ type Snapshot struct {
 	Up        bool             `json:"up"`
 	Problem   string           `json:"problem,omitempty"`
 	Devices   []Device         `json:"devices"`
+	Clients   []EndDevice      `json:"clients,omitempty"`
 	Overview  map[string]any   `json:"overview,omitempty"`
 	Alerts    []map[string]any `json:"alerts,omitempty"`
 	Unhealthy []string         `json:"unhealthy,omitempty"` // devices whose management breaker is open
@@ -87,6 +88,9 @@ func (w *Watcher) poll(ctx context.Context) {
 	s.Up = true
 	_ = json.Unmarshal([]byte(txt), &s.Devices)
 	sort.Slice(s.Devices, func(i, j int) bool { return s.Devices[i].ID < s.Devices[j].ID })
+	if cl, err := w.c.Call(cctx, "list_clients", map[string]any{"limit": 300}); err == nil {
+		s.Clients = parseClients(cl)
+	}
 	if ov, err := w.c.Call(cctx, "homenet_overview", nil); err == nil {
 		_ = json.Unmarshal([]byte(ov), &s.Overview)
 		if a, ok := s.Overview["active_alerts"].([]any); ok {
@@ -123,3 +127,20 @@ func (w *Watcher) set(s Snapshot) {
 
 // Inject replaces the snapshot; for tests of the code that reads it.
 func (w *Watcher) Inject(s Snapshot) { w.set(s) }
+
+// parseClients accepts the tool's answer as a bare list or as an object holding one.
+func parseClients(txt string) []EndDevice {
+	var list []EndDevice
+	if json.Unmarshal([]byte(txt), &list) == nil {
+		return list
+	}
+	var doc map[string]json.RawMessage
+	if json.Unmarshal([]byte(txt), &doc) == nil {
+		for _, k := range []string{"clients", "items", "devices"} {
+			if raw, ok := doc[k]; ok && json.Unmarshal(raw, &list) == nil {
+				return list
+			}
+		}
+	}
+	return nil
+}

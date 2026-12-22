@@ -58,6 +58,7 @@ func newAssistantHost(abs func(string) string, configPath string) *assistantHost
 // Observe feeds the 1 Hz status document to the history and the state engine.
 func (h *assistantHost) Observe(doc map[string]any) {
 	doc["lan_view"] = h.lanView()
+	doc["homenet_names"] = homenet.GivenNames(h.homenet.Snapshot().Clients)
 	h.history.Observe(doc)
 	now := time.Now()
 	h.state.Observe(doc, now)

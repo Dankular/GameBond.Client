@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"time"
 
+	"gamebond.local/nativeedge/atomicio"
+	"gamebond.local/nativeedge/homenet"
 	"gamebond.local/nativeedge/mcpserver"
 )
 
@@ -40,6 +42,33 @@ func (h *assistantHost) homenetHandler() http.Handler {
 	tool("overview", "homenet_overview", nil, true)
 	tool("devices", "list_devices", nil, true)
 	tool("clients", "list_clients", map[string]any{"limit": 100}, true)
+	// The joined view: GameBond's own LAN picture and HomeNet's, lined up by hardware address.
+	mux.HandleFunc("/api/homenet/lan", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "read-only", http.StatusMethodNotAllowed)
+			return
+		}
+		snap := h.homenet.Snapshot()
+		var gb []map[string]any
+		for _, d := range h.lanView() {
+			if m, ok := d.(map[string]any); ok {
+				gb = append(gb, m)
+			}
+		}
+		var sm struct {
+			Services []homenet.ServiceAt `json:"services"`
+		}
+		_ = atomicio.ReadJSONShared(h.abs(filepath.Join(".runtime", "service-map.json")), 1<<20, &sm)
+		rows := homenet.Join(gb, snap.Clients, snap.Devices, sm.Services)
+		out, _ := json.Marshal(map[string]any{"homenet_up": snap.Up, "rows": rows})
+		txt := string(out)
+		if h.config().Redact {
+			txt = mcpserver.MaskMACs(txt)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write([]byte(txt))
+	})
 	mux.HandleFunc("/api/homenet/service-map", func(w http.ResponseWriter, r *http.Request) {
 		raw, err := os.ReadFile(h.abs(filepath.Join(".runtime", "service-map.json")))
 		if err != nil {
