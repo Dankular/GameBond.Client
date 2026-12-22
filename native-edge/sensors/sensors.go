@@ -39,12 +39,16 @@ type Manager struct {
 	sensors []Sensor
 	lastID  uint64
 	seen    map[string]time.Time // insight key -> when it was last reported
+	started time.Time
 }
 
 // NewManager returns a manager with the standard sensors.
 func NewManager(engine *netstate.Engine) *Manager {
 	return &Manager{Board: NewBoard(), engine: engine, sensors: []Sensor{&link{}, &loss{}, &exit{}, &host{}, &path{}, &internet{}}}
 }
+
+// Started is when the sensors first saw data: the start of everything on the board.
+func (m *Manager) Started() time.Time { return m.started }
 
 // Sensors lists the sensors.
 func (m *Manager) Sensors() []Sensor { return m.sensors }
@@ -66,6 +70,9 @@ func (m *Manager) Observe(doc map[string]any, now time.Time) {
 	}
 	evs, newest := m.engine.EventsAfter(m.lastID)
 	m.lastID = newest
+	if m.started.IsZero() {
+		m.started = now
+	}
 	o := Obs{Doc: doc, Now: now, Events: evs, State: m.engine.State()}
 	for _, s := range m.sensors {
 		for _, ev := range s.Observe(o) {

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -104,7 +105,16 @@ func (s *Scheduler) AddSpec(sp Spec) (*Followup, error) {
 		return nil, fmt.Errorf("%d follow-ups are already waiting; cancel one or wait", pending)
 	}
 	s.next++
-	title := sp.Title
+	title := strings.TrimSpace(sp.Title)
+	if title == "" || strings.EqualFold(title, "investigating") { // never a bare label: say what is being checked
+		title = strings.TrimSpace(instruction)
+		if i := strings.IndexAny(title, ".;:\n"); i > 0 {
+			title = title[:i]
+		}
+		if len(title) > 56 {
+			title = title[:56] + "\u2026"
+		}
+	}
 	if len(title) > 80 {
 		title = title[:80]
 	}

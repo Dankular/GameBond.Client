@@ -443,3 +443,41 @@ func TestStatusLineParsing(t *testing.T) {
 		}
 	}
 }
+
+func TestAChipAlwaysSaysWhatIsBeingChecked(t *testing.T) {
+	s := NewScheduler("")
+	f, err := s.AddSpec(Spec{After: time.Minute, Instruction: "Re-check Ethernet recovery times. Compare with before."})
+	if err != nil || f.Title != "Re-check Ethernet recovery times" {
+		t.Fatal(f, err)
+	}
+	g, _ := s.AddSpec(Spec{After: time.Minute, Instruction: "another check", Title: "Investigating"})
+	if g.Title == "Investigating" {
+		t.Fatal("a bare label slipped through")
+	}
+}
+
+func TestToolBudgetIsEnforced(t *testing.T) {
+	var script []Message
+	for i := 0; i < 7; i++ {
+		script = append(script, call("c"+string(rune('a'+i)), "current_time", `{}`))
+	}
+	script = append(script, Message{Role: "assistant", Content: "done"})
+	llm := &fakeLLM{script: script}
+	s, _ := testService(t, llm)
+	if err := s.Chat(context.Background(), "x", func(Event) {}); err != nil {
+		t.Fatal(err)
+	}
+	ran, refused := 0, 0
+	for _, m := range s.history {
+		if m.Role == "tool" {
+			if strings.Contains(m.Content, "budget") {
+				refused++
+			} else {
+				ran++
+			}
+		}
+	}
+	if ran != maxToolCalls || refused != 2 {
+		t.Fatal("budget", ran, refused)
+	}
+}
