@@ -78,10 +78,15 @@ func startLANForwards(ctx context.Context, link *gvisorlink.Link, dir string, lo
 			}
 			continue
 		}
+		rewrite, target := cutRewrite(target)
 		to, direct, err := parseForwardTarget(target)
 		if err != nil {
 			logf("lan-forward: ignored %q: %v", line, err)
 			continue
+		}
+		deviceHost := ""
+		if rewrite {
+			deviceHost = hostHeader(to)
 		}
 		host, _, err := net.SplitHostPort(strings.TrimSpace(listen))
 		if ip := net.ParseIP(host); err != nil || ip == nil || !ip.IsLoopback() {
@@ -102,13 +107,14 @@ func startLANForwards(ctx context.Context, link *gvisorlink.Link, dir string, lo
 			<-ctx.Done()
 			ln.Close()
 		}()
+		listenAddr := ln.Addr().String()
 		go func() {
 			for {
 				c, err := ln.Accept()
 				if err != nil {
 					return
 				}
-				go forwardLAN(ctx, link, c, to, direct, logf)
+				go forwardLAN(ctx, link, c, to, direct, deviceHost, listenAddr, logf)
 			}
 		}()
 	}
@@ -130,7 +136,7 @@ func parseForwardTarget(target string) (to netip.AddrPort, direct bool, err erro
 	return to, direct, nil
 }
 
-func forwardLAN(ctx context.Context, link *gvisorlink.Link, local net.Conn, to netip.AddrPort, direct bool, logf func(string, ...any)) {
+func forwardLAN(ctx context.Context, link *gvisorlink.Link, local net.Conn, to netip.AddrPort, direct bool, deviceHost, listenAddr string, logf func(string, ...any)) {
 	defer local.Close()
 	dctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	var remote net.Conn
@@ -147,6 +153,10 @@ func forwardLAN(ctx context.Context, link *gvisorlink.Link, local net.Conn, to n
 		return
 	}
 	defer remote.Close()
+	if deviceHost != "" {
+		pipeRewritten(local, remote, deviceHost, listenAddr)
+		return
+	}
 	pipeConns(local, remote)
 }
 
