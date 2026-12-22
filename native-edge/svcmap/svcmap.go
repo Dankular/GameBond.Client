@@ -100,6 +100,7 @@ type Map struct {
 	found    map[string]Target
 	missing  map[string]string // role -> why it was not found, the last time
 	flight   map[string]chan struct{}
+	missedAt map[string]time.Time // role -> when a search last came up empty
 	OnChange func(Snapshot)
 }
 
@@ -107,11 +108,14 @@ func New(env Env, roles []Role) *Map {
 	if env.Now == nil {
 		env.Now = time.Now
 	}
-	return &Map{env: env, roles: roles, found: map[string]Target{}, missing: map[string]string{}, flight: map[string]chan struct{}{}}
+	return &Map{env: env, roles: roles, found: map[string]Target{}, missing: map[string]string{}, flight: map[string]chan struct{}{}, missedAt: map[string]time.Time{}}
 }
 
 const (
-	freshFor      = 60 * time.Second
+	freshFor = 60 * time.Second
+	// missRetry is how long a failed search is trusted. Every forwarded connection asks, so without it each request to a
+	// service that is not found would probe every candidate address again, which small router web servers do not survive.
+	missRetry     = 3 * time.Minute
 	probeTimeout  = 1500 * time.Millisecond
 	maxCandidates = 48
 	concurrency   = 8
@@ -138,6 +142,10 @@ func (m *Map) Resolve(ctx context.Context, name string) (Target, error) {
 		m.mu.Unlock()
 		return t, nil
 	}
+	if at, ok := m.missedAt[name]; ok && m.env.Now().Sub(at) < missRetry {
+		m.mu.Unlock()
+		return m.cached(name)
+	}
 	if ch, busy := m.flight[name]; busy {
 		m.mu.Unlock()
 		select {
@@ -154,6 +162,11 @@ func (m *Map) Resolve(ctx context.Context, name string) (Target, error) {
 	m.search(ctx, role)
 
 	m.mu.Lock()
+	if t, ok := m.found[name]; ok && m.env.Now().Sub(t.Verified) < freshFor {
+		delete(m.missedAt, name)
+	} else {
+		m.missedAt[name] = m.env.Now()
+	}
 	delete(m.flight, name)
 	close(ch)
 	m.mu.Unlock()

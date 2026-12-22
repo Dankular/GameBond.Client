@@ -134,3 +134,24 @@ func TestTPLinkRoutersAreToldApartFromTheirPages(t *testing.T) {
 		t.Fatal("a TP-Link UI with no Archer name, vendor or hardware address is not assumed to be the Archer")
 	}
 }
+
+func TestAServiceThatIsNotFoundIsNotProbedAgainForEveryRequest(t *testing.T) {
+	fn := &fakeNet{pages: map[string]string{}}
+	now := time.Unix(1_800_000_000, 0)
+	cands := []Candidate{cand("10.9.0.1", "", ViaHost, ""), cand("10.9.0.2", "", ViaLAN, "")}
+	m := New(Env{Candidates: func() []Candidate { return cands }, Dial: fn.dial, Now: func() time.Time { return now }}, HomeNetRoles())
+	for i := 0; i < 20; i++ {
+		if _, err := m.Resolve(context.Background(), "wr3602be"); err == nil {
+			t.Fatal("nothing answers")
+		}
+	}
+	first := fn.dials
+	if first == 0 || first > 8 {
+		t.Fatal("one search for twenty requests, got dials:", first)
+	}
+	now = now.Add(missRetry + time.Second)
+	m.Resolve(context.Background(), "wr3602be")
+	if fn.dials <= first {
+		t.Fatal("after the retry interval it looks again")
+	}
+}
