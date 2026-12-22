@@ -276,3 +276,18 @@ func TestPeriodDetection(t *testing.T) {
 		t.Fatal("irregular events called periodic")
 	}
 }
+
+func TestOtherProtocolLossDoesNotMakeAnIncidentPartial(t *testing.T) {
+	in := &Incident{Events: []Event{{Kind: LinkDown, Line: 0}, {Kind: LinkUp, Line: 0, At: time.Unix(1_800_000_001, 0), Detail: map[string]any{"down_ms": 337.0}}}}
+	a := absorption(in, map[string]any{"download_never_arrived": 56.0, "download_never_arrived_tcp_udp": 0.0})
+	if a["verdict"] != "absorbed" || a["other_protocol_packets_lost"] != 56.0 || a["packets_lost_for_good"] != 0.0 {
+		t.Fatal("56 non-TCP/UDP packets must not turn an absorbed failure into a partial one", a)
+	}
+	if !strings.Contains(strings.Join(a["reasons"].([]string), " "), "other protocols") {
+		t.Fatal("the other-protocol loss must still be stated", a["reasons"])
+	}
+	b := absorption(in, map[string]any{"download_never_arrived": 56.0, "download_never_arrived_tcp_udp": 3.0})
+	if b["verdict"] != "partial" {
+		t.Fatal("TCP/UDP loss is partial", b)
+	}
+}

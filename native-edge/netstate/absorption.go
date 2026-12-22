@@ -2,6 +2,7 @@ package netstate
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"time"
 )
@@ -44,7 +45,8 @@ func absorption(in *Incident, stats map[string]any) map[string]any {
 		exposed += cur.to.Sub(cur.from)
 	}
 	full := f64(stats["longest_full_outage_ms"])
-	lost := f64(stats["download_never_arrived"])
+	lost := f64(stats["download_never_arrived_tcp_udp"])
+	other := math.Max(0, f64(stats["download_never_arrived"])-lost)
 	internetLost := false
 	for _, ev := range in.Events {
 		if ev.Kind == InternetLost || ev.Kind == FullOutage {
@@ -63,13 +65,17 @@ func absorption(in *Incident, stats map[string]any) map[string]any {
 		}
 	case lost > 0:
 		verdict = "partial"
-		reasons = append(reasons, fmt.Sprintf("%.0f download packets were lost for good", lost))
+		reasons = append(reasons, fmt.Sprintf("%.0f TCP/UDP download packets were lost for good", lost))
 	}
 	if verdict == "absorbed" && failures > 0 {
 		reasons = append(reasons, fmt.Sprintf("%d line failure(s) were covered by the other line; nothing was lost for good", failures))
 	}
+	if other > 0 {
+		reasons = append(reasons, fmt.Sprintf("%.0f packets of other protocols (not TCP/UDP) never arrived; no TCP or UDP was affected", other))
+	}
 	return map[string]any{
-		"verdict": verdict, "reasons": reasons, "line_failures": failures,
+		"other_protocol_packets_lost": other,
+		"verdict":                     verdict, "reasons": reasons, "line_failures": failures,
 		"time_without_redundancy_ms": exposed.Milliseconds(), "time_with_no_line_ms": full,
 		"packets_lost_for_good": lost, "upload_copies_lost_covered_by_other_line": stats["upload_copies_lost"],
 	}

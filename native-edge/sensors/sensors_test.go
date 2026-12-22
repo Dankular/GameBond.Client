@@ -9,13 +9,14 @@ import (
 )
 
 type rig struct {
-	m      *Manager
-	e      *netstate.Engine
-	now    time.Time
-	seq    float64
-	events []any
-	never  float64
-	lost   float64
+	m          *Manager
+	e          *netstate.Engine
+	now        time.Time
+	seq        float64
+	events     []any
+	never      float64
+	neverOther float64
+	lost       float64
 }
 
 func newRig() *rig {
@@ -47,7 +48,7 @@ func (r *rig) step(n int) {
 			"internet_ping": map[string]any{"results": []any{map[string]any{"ok": true, "ms": 30.0}}},
 			"loss_causes": map[string]any{
 				"upload":   map[string]any{"frames_lost_on_wire": r.lost, "unrecoverable": 0.0},
-				"download": map[string]any{"never_arrived": r.never, "never_arrived_tcp": r.never, "never_arrived_udp": 0.0},
+				"download": map[string]any{"never_arrived": r.never + r.neverOther, "never_arrived_tcp": r.never, "never_arrived_udp": 0.0},
 				"local":    map[string]any{"loop_stalls": 0.0},
 			},
 			"transport": map[string]any{
@@ -173,6 +174,22 @@ func TestEverySensorHasAScopeAndNoWriteTools(t *testing.T) {
 			if strings.Contains(tool, "followup") || strings.Contains(tool, "record") {
 				t.Fatal("a sensor may not change agent state:", s.Name(), tool)
 			}
+		}
+	}
+}
+
+func TestOtherProtocolLossIsNotConcerning(t *testing.T) {
+	r := newRig()
+	r.step(30)
+	r.neverOther += 56
+	r.step(12)
+	got := claims(r.m.Board.Query(Filter{Sensor: "loss"}))
+	if !strings.Contains(got, "lost_other_protocols:info") || strings.Contains(got, "concerning") {
+		t.Fatal(got)
+	}
+	for _, in := range r.m.Insights(r.now) {
+		if in.Key == "not_absorbed" {
+			t.Fatal("other-protocol loss must not raise a not-absorbed insight")
 		}
 	}
 }

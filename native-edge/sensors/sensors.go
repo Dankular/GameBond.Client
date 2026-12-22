@@ -257,7 +257,14 @@ func (s *loss) Observe(o Obs) []Evidence {
 	d := [4]float64{cur[0] - s.prev[0], cur[1] - s.prev[1], cur[2] - s.prev[2], cur[3] - s.prev[3]}
 	s.prev, s.at = cur, o.Now
 	var out []Evidence
-	if d[2] > 0 {
+	if other := d[2] - d[3]; other > 0 && d[3] == 0 {
+		lvl := Info
+		if other >= 500 {
+			lvl = Notable
+		}
+		out = append(out, Evidence{Subject: "download", Kind: "lost_other_protocols", Level: lvl, Claim: fmt.Sprintf("%.0f packets of other protocols (not TCP/UDP) never arrived in 10 s; TCP and UDP were not affected", other), Data: map[string]any{"other": other}})
+	}
+	if d[3] > 0 {
 		out = append(out, Evidence{Subject: "download", Kind: "lost_for_good", Level: Concerning, Claim: fmt.Sprintf("%.0f download packets never arrived in 10 s (%.0f of them TCP/UDP)", d[2], d[3]), Data: map[string]any{"never_arrived": d[2], "tcp_udp": d[3]}})
 	}
 	if d[1] > 0 {

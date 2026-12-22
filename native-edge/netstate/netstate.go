@@ -619,16 +619,18 @@ func (e *Engine) summarise(in *Incident, doc map[string]any) {
 		"events":                 len(in.Events),
 		"upload_copies_lost":     round(f64(obj(lc["upload"])["frames_lost_on_wire"]) - in.start.lost),
 		"download_never_arrived": round(f64(obj(lc["download"])["never_arrived"]) - in.start.never),
-		"send_queue_expired":     round(f64(obj(obj(doc["transport"])["queue"])["Expired"]) - in.start.expired),
-		"client_loop_stalls":     round(f64(obj(lc["local"])["loop_stalls"]) - in.start.stalls),
-		"exit_when_it_opened":    in.start.exit,
-		"exit_now":               e.exit,
-		"info_events_not_kept":   in.droppedInfo,
-		"line_baselines_ms":      e.baselines(),
-		"downs_by_line":          downsByLine(in),
-		"longest_line_down_ms":   longestDown(in),
-		"longest_full_outage_ms": longestOutage(in),
-		"ping_ok_targets_now":    pingOK(doc),
+		// what a user can notice: TCP and UDP only; the remainder is other protocols
+		"download_never_arrived_tcp_udp": round(f64(obj(lc["download"])["never_arrived_tcp"]) + f64(obj(lc["download"])["never_arrived_udp"]) - in.start.neverTCP - in.start.neverUDP),
+		"send_queue_expired":             round(f64(obj(obj(doc["transport"])["queue"])["Expired"]) - in.start.expired),
+		"client_loop_stalls":             round(f64(obj(lc["local"])["loop_stalls"]) - in.start.stalls),
+		"exit_when_it_opened":            in.start.exit,
+		"exit_now":                       e.exit,
+		"info_events_not_kept":           in.droppedInfo,
+		"line_baselines_ms":              e.baselines(),
+		"downs_by_line":                  downsByLine(in),
+		"longest_line_down_ms":           longestDown(in),
+		"longest_full_outage_ms":         longestOutage(in),
+		"ping_ok_targets_now":            pingOK(doc),
 	}
 	stats["absorption"] = absorption(in, stats)
 	in.Stats = stats

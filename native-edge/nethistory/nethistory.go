@@ -136,6 +136,12 @@ func (s *Store) metrics(doc map[string]any, dt float64) map[string]float64 {
 		if v, ok := num(obj(lc["download"])["never_arrived"]); ok {
 			rate("download_never_arrived_per_s", v, 1)
 		}
+		// the part a user can notice: TCP and UDP packets that never arrived (the rest are other protocols)
+		tcp, ok1 := num(obj(lc["download"])["never_arrived_tcp"])
+		udp, ok2 := num(obj(lc["download"])["never_arrived_udp"])
+		if ok1 || ok2 {
+			rate("download_lost_tcpudp_per_s", tcp+udp, 1)
+		}
 		if v, ok := num(obj(lc["local"])["loop_stalls"]); ok {
 			rate("loop_stalls_per_s", v, 1)
 		}

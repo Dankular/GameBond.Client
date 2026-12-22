@@ -299,7 +299,7 @@ func lostForGood(src Sources, now time.Time, minutes int) float64 {
 	if src.History == nil {
 		return 0
 	}
-	s, err := src.History.Query("download_never_arrived_per_s", now.Add(-time.Duration(minutes)*time.Minute), now, 600)
+	s, err := src.History.Query("download_lost_tcpudp_per_s", now.Add(-time.Duration(minutes)*time.Minute), now, 600)
 	if err != nil {
 		return 0
 	}
