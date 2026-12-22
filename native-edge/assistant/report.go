@@ -11,6 +11,8 @@ type Fact struct {
 	Label string `json:"label"`
 	Value string `json:"value"`
 	Level string `json:"level,omitempty"`
+	// Unverified is set when a figure of the value appears nowhere in the data the assistant was shown.
+	Unverified bool `json:"unverified,omitempty"`
 }
 
 // ChartRef asks the sidebar to draw a metric.
@@ -27,7 +29,11 @@ type Report struct {
 	Detail   string     `json:"detail,omitempty"`
 	Charts   []ChartRef `json:"charts,omitempty"`
 	Next     string     `json:"next,omitempty"`
-	Status   string     `json:"status,omitempty"` // resolved, ongoing or worse, for investigation checks
+	Cites    []uint64   `json:"cites,omitempty"` // evidence-board ids the headline rests on
+	// Confidence and Basis are computed from the evidence, never taken from the model: see (*Service).ground.
+	Confidence string `json:"confidence,omitempty"`
+	Basis      string `json:"basis,omitempty"`
+	Status     string `json:"status,omitempty"` // resolved, ongoing or worse, for investigation checks
 }
 
 const reportFormat = `Write the reply in exactly this form, one item per line, nothing before or after:
@@ -35,9 +41,10 @@ HEADLINE: the verdict in one sentence of at most 14 words, starting with the sta
 FACTS: up to four figures separated by " | ", each "Label: value unit [ok|warn|bad]" (for example "Lost for good: 0 [ok] | Recovery: 480 ms [ok] | Failures: 6 in 1 h | Single-line time: 3.1 s")
 DETAIL: at most three short sentences with the evidence and the reasoning; optional
 CHART: metric minutes; optional, at most two lines, metric one of rtt_ms.0 rtt_ms.1 jitter_ms.0 jitter_ms.1 down_mbps.0 down_mbps.1 up_mbps.0 up_mbps.1 queue_expired_per_s upload_copies_lost_per_s, minutes 5 to 360, only where a picture beats a sentence
+CITE: the evidence-board ids (#N) your headline rests on, for example "CITE: #12 #15"; omit if you used none
 NEXT: only if absorption failed or was partial and the user can do something about it; otherwise omit the line`
 
-var keyLine = regexp.MustCompile(`(?i)^\s*(?:[-*#>]+\s*)?\**\s*(HEADLINE|FACTS|DETAIL|CHART|NEXT|STATUS)\s*\**\s*:\s*\**\s*(.*)$`)
+var keyLine = regexp.MustCompile(`(?i)^\s*(?:[-*#>]+\s*)?\**\s*(HEADLINE|FACTS|DETAIL|CHART|NEXT|CITE|STATUS)\s*\**\s*:\s*\**\s*(.*)$`)
 var factLevel = regexp.MustCompile(`(?i)\s*[\[(](ok|warn|bad)[\])]\s*$`)
 var chartDirective = regexp.MustCompile(`\{\{\s*chart\s+([\w.]+)\s+(\d+)\s*\}\}`)
 
@@ -68,6 +75,8 @@ func parseReport(text string) Report {
 				}
 			case "NEXT":
 				r.Next = v
+			case "CITE":
+				r.Cites = append(r.Cites, parseCites(v)...)
 			case "STATUS":
 				v = strings.ToLower(v)
 				switch {

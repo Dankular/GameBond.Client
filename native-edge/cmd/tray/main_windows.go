@@ -263,6 +263,13 @@ func main() {
 		for _, n := range devNotices.Drain() {
 			shell.Balloon(n.Title, n.Body)
 		}
+		for _, p := range assist.DrainAlerts() {
+			body := p.Headline
+			if p.Text != "" {
+				body += ". Why: " + p.Text
+			}
+			shell.Balloon(p.Title, body)
+		}
 		if model.Update(sample(), busy.Load(), "") {
 			shell.SetIcon(model.Color, model.Title)
 			if lastColor != "" && lastColor != model.Color {

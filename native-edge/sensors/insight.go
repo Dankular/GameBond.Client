@@ -34,6 +34,16 @@ type Insight struct {
 	Text     string    `json:"text"`
 	Evidence []uint64  `json:"evidence,omitempty"` // board ids the conclusion rests on
 	Followup *Followup `json:"-"`
+	Kind     string    `json:"kind,omitempty"`   // "security" for cards about devices
+	Device   *Device   `json:"device,omitempty"` // the device a card is about, when known
+}
+
+// Device is who a security card is about.
+type Device struct {
+	MAC    string `json:"mac,omitempty"`
+	IP     string `json:"ip,omitempty"`
+	Name   string `json:"name,omitempty"`
+	Vendor string `json:"vendor,omitempty"`
 }
 
 // Window is how far back the insight rules look.
@@ -52,6 +62,7 @@ func (m *Manager) Insights(now time.Time) []Insight {
 	all = append(all, ruleSlowRecovery(ev)...)
 	all = append(all, rulePeriodicSender(ev)...)
 	all = append(all, ruleWeakLine(ev)...)
+	all = append(all, ruleSecurity(ev)...)
 	all = append(all, ruleDigest(ev, now)...)
 	var out []Insight
 	for _, in := range all {
@@ -59,6 +70,8 @@ func (m *Manager) Insights(now time.Time) []Insight {
 		switch {
 		case strings.HasPrefix(in.Key, "digest"):
 			cool = Window
+		case strings.HasPrefix(in.Key, "security:"):
+			cool = time.Hour
 		case strings.HasPrefix(in.Key, "weak"):
 			cool = 2 * time.Hour
 		}

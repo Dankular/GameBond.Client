@@ -52,7 +52,7 @@ const bump=()=>{if(!panel.classList.contains('open')){unread++;badge.hidden=fals
 async function call(path,method,b){const r=await fetch('/api/assistant/'+path,{method:method||'GET',headers:H,body:b===undefined?undefined:JSON.stringify(b)});if(!r.ok)throw new Error((await r.text()).trim()||r.status);return r.json()}
 const ago=t=>{const s=Math.max(0,(Date.now()-new Date(t))/1000);return s<60?'just now':s<3600?Math.round(s/60)+' min ago':new Date(t).toLocaleTimeString().slice(0,5)};
 // ---- the live part, from data only
-function tile(label,value,level){const t=el('div','tile');if(level)t.style.setProperty('--c',lvl(level));t.append(el('small','',label),el('b','',value));return t}
+function tile(label,value,level,unv){const t=el('div','tile');if(level)t.style.setProperty('--c',lvl(level));if(unv){t.style.opacity='.6';t.title='This figure was not found in the data the assistant was shown. Treat it as unchecked.'}t.append(el('small','',label+(unv?' (unchecked)':'')),el('b','',value));return t}
 function renderBrief(b){if(!b||!b.headline)return;
 const lv=b.headline.level==='down'?'bad':b.headline.level==='degraded'?'warn':b.headline.level==='ok'?'ok':'unknown';
 heroBox.replaceChildren();heroBox.className='hero';heroBox.style.setProperty('--c',lvl(lv));heroBox.append(el('b','',b.headline.text),el('small','','updated '+b.at.slice(11)));
@@ -69,16 +69,16 @@ async function loadStatus(){try{status=await call('status');renderStatus()}catch
 // ---- report cards
 async function chart(metric,minutes){const b=el('div','chart'),cap=el('small'),val=el('span');cap.append(el('span','',metric.replace(/_/g,' ')+', '+minutes+' min'),val);b.appendChild(cap);
 try{const pts=await call('series?metric='+encodeURIComponent(metric)+'&minutes='+minutes);const s=spark(pts,'#0f7ae5',360,78);s.setAttribute('height',78);b.appendChild(s);const last=pts[pts.length-1],hi=pts.reduce((m,p)=>Math.max(m,p[2]),0);val.textContent='now '+fmt(last[1])+' \u00b7 peak '+fmt(hi)}catch(e){b.appendChild(el('small','','no data for '+metric))}return b}
-const KIND={resolved:['Resolved','ok'],escalation:['Getting worse','bad'],unresolved:['Still open','warn'],insight:['Insight','info'],analysis:['Incident','warn'],notice:['Note','unknown'],answer:['Answer','info']};
+const KIND={resolved:['Resolved','ok'],escalation:['Getting worse','bad'],unresolved:['Still open','warn'],insight:['Insight','info'],security:['Security','warn'],analysis:['Incident','warn'],notice:['Note','unknown'],answer:['Answer','info']};
 function card(p){const k=KIND[p.kind]||['Update','info'],level=p.level||k[1],c=el('div','rc');c.style.setProperty('--c',lvl(level)||lvl(k[1]));c.dataset.at=p.at||'';
 const top=el('div','top'),kl=el('b','',k[0]);top.append(kl);const tm=el('span','',p.at?ago(p.at):'');tm.className='when';top.append(tm);c.appendChild(top);
 if(p.title&&['resolved','escalation','unresolved','analysis'].includes(p.kind))c.appendChild(el('div','ask',p.title));
 if(p.question)c.appendChild(el('div','ask','You asked: '+p.question));
 c.appendChild(el('h3','',p.headline||p.text||p.title||''));
-if((p.facts||[]).length){const t=el('div','tiles');for(const f of p.facts)t.appendChild(tile(f.label,f.value,f.level));c.appendChild(t)}
+if((p.facts||[]).length){const t=el('div','tiles');for(const f of p.facts)t.appendChild(tile(f.label,f.value,f.level,f.unverified));c.appendChild(t)}
 for(const ch of p.charts||[]){const ph=el('div');c.appendChild(ph);chart(ch.metric,ch.minutes).then(x=>ph.replaceWith(x))}
-if(p.detail){const d=el('details'),s=el('summary','','Why');d.append(s,el('p','',p.detail));c.appendChild(d)}
-if(p.next)c.appendChild(el('div','next','Next: '+p.next));return c}
+if(p.detail){const d=el('details'),s=el('summary','',p.kind==='security'?'Why this is suspicious':'Why');if(p.kind==='security')d.open=true;d.append(s,el('p','',p.detail));c.appendChild(d)}
+if(p.device&&(p.device.mac||p.device.ip)){const d=p.device;c.appendChild(el('small','cites','Device: '+[d.name,d.vendor,d.ip,d.mac].filter(Boolean).join(' \u00b7 ')))}if(p.next)c.appendChild(el('div','next','Next: '+p.next));if(p.confidence){const q=el('small','cites','Confidence: '+p.confidence+(p.basis?' \u2013 '+p.basis:''));q.style.color=p.confidence==='high'?'#3fb950':p.confidence==='low'?'#d29922':'';c.appendChild(q)}if((p.cites||[]).length)c.appendChild(el('small','cites','Evidence '+p.cites.map(x=>'#'+x).join(' ')));return c}
 function handled(p){const r=el('div','hd'),d=el('i');const f=(p.facts||[]).map(x=>x.label+' '+x.value).slice(0,2).join(' \u00b7 ');const w=el('small','',ago(p.at));w.className='when';r.append(d,el('span','',p.headline+(f?' \u2013 '+f:'')),w);r.dataset.at=p.at;return r}
 function showPost(p){if(p.kind==='event')return;if(p.kind==='followup_scheduled'){loadStatus();return}
 loadStatus();loadBrief();const node=p.kind==='handled'?handled(p):card(p);feed.prepend(node);while(feed.childNodes.length>40)feed.lastChild.remove();if(p.kind!=='handled')bump()}
@@ -89,7 +89,7 @@ async function doAsk(q){if(busy||!status.ready)return;busy=true;renderStatus();b
 const wait=el('div','rc'),w1=el('div','ask','You asked: '+q),w2=el('h3','','Looking\u2026');wait.append(w1,w2);answerBox.appendChild(wait);answerBox.scrollIntoView({block:'nearest'});let n=0,done=false;
 try{const res=await fetch('/api/assistant/chat',{method:'POST',headers:H,body:JSON.stringify({question:q})});if(!res.ok)throw new Error((await res.text()).trim()||res.status);
 await readSSE(res,(ev,e)=>{if(e.type==='tool'){n++;w2.textContent='Looking\u2026 ('+n+' check'+(n>1?'s':'')+')'}
-else if(e.type==='report'){done=true;const c=card({kind:'answer',question:q,at:new Date().toISOString(),headline:e.report.headline,facts:e.report.facts,charts:e.report.charts,detail:e.report.detail,next:e.report.next});const x=el('button','mini','\u00d7');x.style.cssText='position:absolute;right:6px;top:4px';x.onclick=()=>answerBox.replaceChildren();c.style.position='relative';c.appendChild(x);answerBox.replaceChildren(c)}
+else if(e.type==='report'){done=true;const c=card({kind:'answer',question:q,at:new Date().toISOString(),headline:e.report.headline,facts:e.report.facts,charts:e.report.charts,detail:e.report.detail,next:e.report.next,cites:e.report.cites,confidence:e.report.confidence,basis:e.report.basis});const x=el('button','mini','\u00d7');x.style.cssText='position:absolute;right:6px;top:4px';x.onclick=()=>answerBox.replaceChildren();c.style.position='relative';c.appendChild(x);answerBox.replaceChildren(c)}
 else if(e.type==='error'){done=true;w2.textContent=e.error;wait.style.setProperty('--c',COL.bad)}})}
 catch(e){w2.textContent=e.message;wait.style.setProperty('--c',COL.bad);done=true}
 if(!done)answerBox.replaceChildren();busy=false;loadStatus();loadBrief()}

@@ -6,9 +6,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"gamebond.local/nativeedge/assistant"
+	"gamebond.local/nativeedge/atomicio"
 	"gamebond.local/nativeedge/mcpserver"
 	"gamebond.local/nativeedge/nethistory"
 	"gamebond.local/nativeedge/netstate"
@@ -25,11 +27,18 @@ type assistantHost struct {
 	state      *netstate.Engine
 	sensors    *sensors.Manager
 	histPath   string
+	stackPath  string // the client's published device list
+	devMu      sync.Mutex
+	devAt      time.Time
+	devView    []any
+	alertQ     chan assistant.Post
 }
 
 func newAssistantHost(abs func(string) string, configPath string) *assistantHost {
 	h := &assistantHost{abs: abs, configPath: configPath, history: nethistory.New(), state: netstate.New(),
 		histPath: abs(filepath.Join(".runtime", "net-history.json"))}
+	h.stackPath = abs(filepath.Join(".runtime", "stack-view.json"))
+	h.alertQ = make(chan assistant.Post, 16)
 	h.sensors = sensors.NewManager(h.state)
 	h.history.Load(h.histPath)
 	return h
@@ -37,10 +46,48 @@ func newAssistantHost(abs func(string) string, configPath string) *assistantHost
 
 // Observe feeds the 1 Hz status document to the history and the state engine.
 func (h *assistantHost) Observe(doc map[string]any) {
+	doc["lan_view"] = h.lanView()
 	h.history.Observe(doc)
 	now := time.Now()
 	h.state.Observe(doc, now)
 	h.sensors.Observe(doc, now) // after the state engine: it reads the events the engine just raised
+}
+
+// lanView is the client's published device list, read at most every 3 s, for the security sensor.
+func (h *assistantHost) lanView() []any {
+	h.devMu.Lock()
+	defer h.devMu.Unlock()
+	if time.Since(h.devAt) < 3*time.Second {
+		return h.devView
+	}
+	h.devAt = time.Now()
+	var doc struct {
+		Generated int64            `json:"generated"`
+		Devices   []map[string]any `json:"devices"`
+	}
+	if err := atomicio.ReadJSONShared(h.stackPath, 4<<20, &doc); err != nil || doc.Generated == 0 || time.Since(time.Unix(doc.Generated, 0)) > 30*time.Second {
+		h.devView = nil // missing or stale: report nothing rather than guess
+		return nil
+	}
+	v := make([]any, 0, len(doc.Devices))
+	for _, d := range doc.Devices {
+		v = append(v, d)
+	}
+	h.devView = v
+	return v
+}
+
+// DrainAlerts returns the security cards waiting to be shown as balloons. Call it on the UI thread.
+func (h *assistantHost) DrainAlerts() []assistant.Post {
+	var out []assistant.Post
+	for {
+		select {
+		case p := <-h.alertQ:
+			out = append(out, p)
+		default:
+			return out
+		}
+	}
 }
 
 // Start runs the agent and the history saver and returns the handlers the dashboard mounts: /mcp for MCP clients (the
@@ -72,6 +119,23 @@ func (h *assistantHost) Start(ctx context.Context, sample func() map[string]any,
 		},
 		StateDir: h.abs(filepath.Join(".runtime", "assistant"))})
 	go svc.Run(ctx)
+	go func() { // security cards also become balloons: the person may not have the panel open
+		ch, cancel := svc.Hub().Subscribe()
+		defer cancel()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case p := <-ch:
+				if p.Kind == "security" && p.Level != "ok" {
+					select {
+					case h.alertQ <- p:
+					default:
+					}
+				}
+			}
+		}
+	}()
 	go func() {
 		t := time.NewTicker(time.Minute)
 		defer t.Stop()

@@ -511,3 +511,57 @@ func TestAnAbsorbedIncidentIsOneCompactLineWithFigures(t *testing.T) {
 		t.Fatal(p, ok)
 	}
 }
+
+func TestVerifyFactsMarksFiguresNotInTheData(t *testing.T) {
+	r := Report{Facts: []Fact{{Label: "Lost", Value: "56"}, {Label: "Recovery", Value: "337 ms"}, {Label: "Made up", Value: "912 ms"}, {Label: "Zero", Value: "0"}}}
+	n := verifyFacts(&r, "longest recovery 0.337 s; 56 packets of other protocols")
+	if n != 1 || !r.Facts[2].Unverified || r.Facts[0].Unverified || r.Facts[1].Unverified || r.Facts[3].Unverified {
+		t.Fatal("only the invented figure is unchecked", n, r.Facts)
+	}
+	if got := validCites([]uint64{3, 3, 99}, func(id uint64) bool { return id == 3 }); len(got) != 1 || got[0] != 3 {
+		t.Fatal(got)
+	}
+	if c := parseCites("#12 #15, 7"); len(c) != 3 {
+		t.Fatal(c)
+	}
+}
+
+func TestCaseFileKeepsHypothesesAndEvidence(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Unix(1_800_000_000, 0)
+	c := newCaseFiles(dir, func() time.Time { return now })
+	if err := c.Update("incident 4", "Ethernet drops come from the adapter", "open", []uint64{3}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Update("incident 4", "ethernet drops come from the adapter", "refuted", nil, []uint64{8}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Update("incident 4", "x", "maybe", nil, nil); err == nil {
+		t.Fatal("a bad status is refused")
+	}
+	if c.Update("", "x", "open", nil, nil) == nil {
+		t.Fatal("a case needs a key")
+	}
+	again := newCaseFiles(dir, func() time.Time { return now })
+	txt := again.Text("incident 4")
+	if !strings.Contains(txt, "[refuted]") || !strings.Contains(txt, "#3") || !strings.Contains(txt, "against: #8") || strings.Count(txt, "adapter") != 1 {
+		t.Fatal("one hypothesis, updated in place, persisted:", txt)
+	}
+}
+
+func TestConfidenceIsComputedFromEvidence(t *testing.T) {
+	a := sensors.Evidence{ID: 1, Sensor: "link"}
+	b := sensors.Evidence{ID: 2, Sensor: "loss"}
+	if l, _ := confidence([]sensors.Evidence{a, b}, 0, nil); l != "high" {
+		t.Fatal(l)
+	}
+	if l, _ := confidence([]sensors.Evidence{a, b}, 0, []string{"loss: one burst before the window"}); l != "medium" {
+		t.Fatal("dissent lowers it", l)
+	}
+	if l, basis := confidence([]sensors.Evidence{a, b}, 1, nil); l != "low" || !strings.Contains(basis, "not found") {
+		t.Fatal(l, basis)
+	}
+	if l, _ := confidence(nil, 0, nil); l != "low" {
+		t.Fatal("no citations is low", l)
+	}
+}

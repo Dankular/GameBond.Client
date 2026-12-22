@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gamebond.local/nativeedge/mcpserver"
@@ -26,21 +27,65 @@ type Post struct {
 	Text       string    `json:"text"`
 	IncidentID uint64    `json:"incident_id,omitempty"`
 	// The report form of the post: what the sidebar draws.
-	Headline string     `json:"headline,omitempty"`
-	Facts    []Fact     `json:"facts,omitempty"`
-	Detail   string     `json:"detail,omitempty"`
-	Charts   []ChartRef `json:"charts,omitempty"`
-	Next     string     `json:"next,omitempty"`
-	Level    string     `json:"level,omitempty"` // ok, warn or bad
+	Headline   string          `json:"headline,omitempty"`
+	Facts      []Fact          `json:"facts,omitempty"`
+	Detail     string          `json:"detail,omitempty"`
+	Charts     []ChartRef      `json:"charts,omitempty"`
+	Next       string          `json:"next,omitempty"`
+	Cites      []uint64        `json:"cites,omitempty"`
+	Confidence string          `json:"confidence,omitempty"`
+	Basis      string          `json:"basis,omitempty"`
+	Level      string          `json:"level,omitempty"` // ok, warn or bad
+	Device     *sensors.Device `json:"device,omitempty"`
 }
 
 // reportPost builds a post from an agent report.
+// ground checks a report against what the assistant was actually shown: every figure in a fact tile must appear in the
+// prompt, the brief, or a tool result (otherwise it is marked unverified), and each cited evidence id must exist.
+func (s *Service) ground(r *Report, prompt string, added []Message) {
+	var b strings.Builder
+	b.WriteString(prompt)
+	b.WriteString(s.briefContext())
+	for _, m := range added {
+		b.WriteString("\n")
+		b.WriteString(m.Content)
+	}
+	unchecked := verifyFacts(r, b.String())
+	var cited []sensors.Evidence
+	var dissent []string
+	if s.sensors != nil {
+		all := s.sensors.Board.Query(sensors.Filter{})
+		by := map[uint64]sensors.Evidence{}
+		for _, e := range all {
+			by[e.ID] = e
+		}
+		r.Cites = validCites(r.Cites, func(id uint64) bool { _, ok := by[id]; return ok })
+		for _, id := range r.Cites {
+			cited = append(cited, by[id])
+		}
+		// dissent is kept: any recent sub-agent that reported something against its own finding is shown, whatever the headline says
+		for _, e := range all {
+			if a := str1(e.Data["against"]); e.Kind == "consult" && a != "" && s.now().Sub(e.At) < sensors.Window {
+				dissent = append(dissent, e.Sensor+": "+a)
+			}
+		}
+	}
+	r.Confidence, r.Basis = confidence(cited, unchecked, dissent)
+	s.health.reports.Add(1)
+	if unchecked > 0 {
+		s.health.unchecked.Add(1)
+	}
+	if r.Confidence == "low" {
+		s.health.low.Add(1)
+	}
+}
+
 func reportPost(kind, title string, r Report, incident uint64, level string) Post {
 	text := r.Headline
 	if r.Detail != "" {
 		text += "\n" + r.Detail
 	}
-	return Post{Kind: kind, Title: title, Text: text, IncidentID: incident, Headline: r.Headline, Facts: r.Facts, Detail: r.Detail, Charts: r.Charts, Next: r.Next, Level: level}
+	return Post{Kind: kind, Title: title, Text: text, IncidentID: incident, Headline: r.Headline, Facts: r.Facts, Detail: r.Detail, Charts: r.Charts, Next: r.Next, Cites: r.Cites, Confidence: r.Confidence, Basis: r.Basis, Level: level}
 }
 
 // Hub keeps the newest posts and streams new ones to open sidebars.
@@ -123,6 +168,8 @@ type Service struct {
 	engine *netstate.Engine
 	cfg    func() Config
 	sched  *Scheduler
+	cases  *CaseFiles
+	health struct{ reports, errors, consults, unchecked, low atomic.Int64 }
 	hub    *Hub
 	newLLM func(Config) Completer
 	now    func() time.Time
@@ -169,6 +216,7 @@ func New(o Options) *Service {
 		path = o.StateDir + "/followups.json"
 	}
 	s.sched = NewScheduler(path)
+	s.cases = newCaseFiles(o.StateDir, o.Now)
 	s.sched.now = s.now
 	return s
 }
@@ -207,6 +255,17 @@ type Status struct {
 	// Investigating are the chips: what is being looked into and when it is next checked.
 	Investigating []Chip `json:"investigating"`
 	LastPost      uint64 `json:"last_post"`
+	// Agent is how the assistant layer itself is behaving, so a model that is failing or inventing numbers is visible.
+	Agent AgentHealth `json:"agent"`
+}
+
+// AgentHealth counts what the assistant has done since the tray started.
+type AgentHealth struct {
+	Reports       int64 `json:"reports"`
+	ModelErrors   int64 `json:"model_errors"`
+	Consults      int64 `json:"consults"`
+	UncheckedRuns int64 `json:"reports_with_unchecked_figures"`
+	LowConfidence int64 `json:"low_confidence_reports"`
 }
 
 // Status reports readiness without revealing the key.
@@ -219,7 +278,8 @@ func (s *Service) Status() Status {
 	if i := strings.Index(host, "/"); i >= 0 {
 		host = host[:i]
 	}
-	st := Status{Ready: cfg.Ready(), Problem: cfg.Problem, Model: cfg.Model, Gateway: host, Proactive: s.isProactive(cfg), Redact: cfg.Redact, Followups: s.sched.Pending(), Investigating: s.chips()}
+	h := &s.health
+	st := Status{Agent: AgentHealth{Reports: h.reports.Load(), ModelErrors: h.errors.Load(), Consults: h.consults.Load(), UncheckedRuns: h.unchecked.Load(), LowConfidence: h.low.Load()}, Ready: cfg.Ready(), Problem: cfg.Problem, Model: cfg.Model, Gateway: host, Proactive: s.isProactive(cfg), Redact: cfg.Redact, Followups: s.sched.Pending(), Investigating: s.chips()}
 	s.hub.mu.Lock()
 	st.LastPost = s.hub.next
 	s.hub.mu.Unlock()
@@ -248,6 +308,7 @@ func (s *Service) Chat(ctx context.Context, question string, emit func(Event)) e
 	added, text, err := s.runAgent(ctx, cfg, hist, runContext{}, emit)
 	if err == nil {
 		rep := parseReport(text)
+		s.ground(&rep, question, added)
 		emit(Event{Type: "report", Report: &rep})
 	}
 	// keep the exchange even on error so the next question has the context; drop a dangling tool call
@@ -411,7 +472,7 @@ func (s *Service) runJob(ctx context.Context, j job) {
 	defer s.runMu.Unlock()
 	rctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	_, text, err := s.runAgent(rctx, cfg, []Message{{Role: "user", Content: prompt}}, rc, func(Event) {})
+	added, text, err := s.runAgent(rctx, cfg, []Message{{Role: "user", Content: prompt}}, rc, func(Event) {})
 	if err != nil {
 		s.hub.Publish(Post{Kind: "notice", Title: title + " could not be analysed", Text: err.Error(), IncidentID: inc})
 		return
@@ -430,6 +491,7 @@ func (s *Service) runJob(ctx context.Context, j job) {
 		}
 	}
 	rep := parseReport(text)
+	s.ground(&rep, prompt, added)
 	level := "warn"
 	if in := s.engine.Incident(inc); in != nil && verdictOf(in) == "failed" {
 		level = "bad"
@@ -458,7 +520,8 @@ func (s *Service) runFollowup(ctx context.Context, cfg Config, f Followup) {
 	defer s.runMu.Unlock()
 	rctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	_, text, err := s.runAgent(rctx, cfg, []Message{{Role: "user", Content: FollowupPrompt(f, earlier)}}, runContext{depth: f.Depth, incident: f.IncidentID, root: f.Root, title: f.Title}, func(Event) {})
+	fprompt := FollowupPrompt(f, earlier)
+	added, text, err := s.runAgent(rctx, cfg, []Message{{Role: "user", Content: fprompt}}, runContext{depth: f.Depth, incident: f.IncidentID, root: f.Root, title: f.Title}, func(Event) {})
 	if err != nil {
 		if !s.sched.OpenInRoot(f.Root) {
 			s.hub.Publish(Post{Kind: "notice", Title: title + ": check failed", Text: err.Error(), IncidentID: f.IncidentID})
@@ -466,6 +529,7 @@ func (s *Service) runFollowup(ctx context.Context, cfg Config, f Followup) {
 		return
 	}
 	rep := parseReport(text)
+	s.ground(&rep, fprompt, added)
 	status, body := rep.Status, text
 	switch status {
 	case "resolved":
@@ -577,12 +641,16 @@ func (s *Service) postInsights() {
 				continue
 			}
 		}
-		p := Post{Kind: "insight", Title: in.Title, Text: in.Text, Headline: in.Headline, Detail: in.Text, Level: map[sensors.Level]string{sensors.Info: "ok", sensors.Notable: "warn", sensors.Concerning: "bad"}[in.Level]}
+		kind := "insight"
+		if in.Kind != "" {
+			kind = in.Kind
+		}
+		p := Post{Kind: kind, Device: in.Device, Cites: in.Evidence, Title: in.Title, Text: in.Text, Headline: in.Headline, Detail: in.Text, Level: map[sensors.Level]string{sensors.Info: "ok", sensors.Notable: "warn", sensors.Concerning: "bad"}[in.Level]}
 		for _, f := range in.Facts {
 			p.Facts = append(p.Facts, Fact{Label: f.Label, Value: f.Value, Level: f.Level})
 		}
-		if len(p.Facts) > 0 {
-			p.Detail = "" // the figures say it; the headline is enough
+		if len(p.Facts) > 0 && kind != "security" {
+			p.Detail = "" // the figures say it; the headline is enough. A security card always keeps its reason.
 		}
 		s.hub.Publish(p)
 	}

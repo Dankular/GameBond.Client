@@ -1,0 +1,53 @@
+package sensors
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+func secDoc(src, guard float64, devs ...map[string]any) map[string]any {
+	l := make([]any, 0, len(devs))
+	for _, d := range devs {
+		l = append(l, d)
+	}
+	return map[string]any{"l2_bridge": map[string]any{"drop_source_guard": src, "drop_ra_guard": guard, "frames": map[string]any{}}, "lan_view": l}
+}
+
+func TestSecurityNewDeviceAndSpoofing(t *testing.T) {
+	s := &security{}
+	t0 := time.Unix(1_800_000_000, 0)
+	known := map[string]any{"mac": "7c:e8:b1:28:da:54", "ip": "192.168.1.20", "name": "PS5", "vendor": "Sony"}
+	if ev := s.Observe(Obs{Doc: secDoc(0, 0, known), Now: t0}); len(ev) != 0 {
+		t.Fatal("the first look only learns who is there", ev)
+	}
+	odd := map[string]any{"mac": "de:ad:be:ef:00:01", "ip": "192.168.1.77"}
+	ev := s.Observe(Obs{Doc: secDoc(0, 0, known, odd), Now: t0.Add(5 * time.Second)})
+	if len(ev) != 0 {
+		t.Fatal("a device that appears while still learning is part of the baseline", ev)
+	}
+	odd2 := map[string]any{"mac": "da:ad:be:ef:00:02", "ip": "192.168.1.78"}
+	ev = s.Observe(Obs{Doc: secDoc(0, 0, known, odd, odd2), Now: t0.Add(2 * time.Minute)})
+	if len(ev) != 1 || ev[0].Kind != "new_device" || ev[0].Level != Notable || !strings.Contains(ev[0].Claim, "192.168.1.78") || str(ev[0].Data["why"]) == "" {
+		t.Fatal("an unnamed, vendor-less, private-address device must be flagged with a reason", ev)
+	}
+	named := map[string]any{"mac": "00:11:22:33:44:55", "ip": "192.168.1.9", "name": "Printer", "vendor": "HP"}
+	if ev = s.Observe(Obs{Doc: secDoc(0, 0, known, odd, odd2, named), Now: t0.Add(2*time.Minute + 3*time.Second)}); len(ev) != 1 || ev[0].Level != Info {
+		t.Fatal("a named device from a known vendor is only information", ev)
+	}
+	ev = s.Observe(Obs{Doc: secDoc(0, 0), Now: t0.Add(3 * time.Minute)})
+	ev = s.Observe(Obs{Doc: secDoc(4, 0), Now: t0.Add(3*time.Minute + time.Second)})
+	if len(ev) != 1 || ev[0].Kind != "spoofed_source" || ev[0].Level != Concerning {
+		t.Fatal("spoofed frames must be concerning", ev)
+	}
+	ins := ruleSecurity([]Evidence{{ID: 9, Sensor: "security", Subject: "lan", Kind: ev[0].Kind, Level: ev[0].Level, Claim: ev[0].Claim, Data: ev[0].Data}})
+	if len(ins) != 1 || ins[0].Kind != "security" || ins[0].Followup == nil || ins[0].Text == "" {
+		t.Fatal("a concerning item becomes a security card with a reason and a follow-up", ins)
+	}
+}
+
+func TestPrivateMAC(t *testing.T) {
+	if !privateMAC("da:ad:be:ef:00:02") || privateMAC("7c:e8:b1:28:da:54") {
+		t.Fatal("locally administered bit")
+	}
+}

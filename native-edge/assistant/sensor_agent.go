@@ -45,16 +45,26 @@ func (s *Service) Consult(ctx context.Context, cfg Config, sensor, question stri
 		}
 	}
 	msgs := []Message{{Role: "system", Content: sn.Prompt()}, {Role: "user", Content: question}}
+	var sources []string
 	llm := s.newLLM(cfg)
+	s.health.consults.Add(1)
 	for round := 0; round < maxSensorRounds; round++ {
 		reply, err := llm.Complete(ctx, msgs, defs, nil)
 		if err != nil {
+			s.health.errors.Add(1)
 			return "", err
 		}
 		msgs = append(msgs, reply)
 		if len(reply.ToolCalls) == 0 {
 			text := strings.TrimSpace(reply.Content)
-			s.recordConsult(sn, question, text)
+			id := s.recordConsult(sn, question, text, sources)
+			// the orchestrator gets the finding with what the sub-agent read and the id to cite, not only a summary
+			if len(sources) > 0 {
+				text += "\nSOURCES: " + strings.Join(sources, "; ")
+			}
+			if id > 0 {
+				text += fmt.Sprintf("\nRECORDED: #%d", id)
+			}
 			return text, nil
 		}
 		for _, tc := range reply.ToolCalls {
@@ -69,6 +79,7 @@ func (s *Service) Consult(ctx context.Context, cfg Config, sensor, question stri
 			if len(out) > maxSensorToolText {
 				out = out[:maxSensorToolText] + "\n... cut; ask for something narrower"
 			}
+			sources = append(sources, tc.Function.Name+"("+shortArgs(tc.Function.Arguments)+")")
 			msgs = append(msgs, Message{Role: "tool", ToolCallID: tc.ID, Name: tc.Function.Name, Content: out})
 		}
 	}
@@ -76,13 +87,17 @@ func (s *Service) Consult(ctx context.Context, cfg Config, sensor, question stri
 }
 
 // recordConsult puts a sub-agent's finding on the board so it counts as evidence like any other.
-func (s *Service) recordConsult(sn sensors.Sensor, question, text string) {
-	level, finding := sensors.Info, ""
+func (s *Service) recordConsult(sn sensors.Sensor, question, text string, sources []string) uint64 {
+	level, finding, confidence, against := sensors.Info, "", "", ""
 	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimSpace(line)
 		switch {
 		case strings.HasPrefix(strings.ToUpper(line), "FINDING:"):
 			finding = strings.TrimSpace(line[len("FINDING:"):])
+		case strings.HasPrefix(strings.ToUpper(line), "CONFIDENCE:"):
+			confidence = strings.ToLower(strings.TrimSpace(line[len("CONFIDENCE:"):]))
+		case strings.HasPrefix(strings.ToUpper(line), "AGAINST:"):
+			against = strings.TrimSpace(line[len("AGAINST:"):])
 		case strings.HasPrefix(strings.ToUpper(line), "LEVEL:"):
 			switch strings.ToLower(strings.TrimSpace(line[len("LEVEL:"):])) {
 			case "concerning":
@@ -93,12 +108,20 @@ func (s *Service) recordConsult(sn sensors.Sensor, question, text string) {
 		}
 	}
 	if finding == "" {
-		return
+		return 0
 	}
 	if len(finding) > 300 {
 		finding = finding[:300]
 	}
-	s.sensors.Board.Add(sensors.Evidence{At: s.now(), Sensor: sn.Name(), Subject: "consult", Kind: "consult", Level: level, Claim: finding, Data: map[string]any{"question": question}})
+	if strings.EqualFold(against, "none") || strings.EqualFold(against, "none.") {
+		against = ""
+	}
+	if len(against) > 300 {
+		against = against[:300]
+	}
+	ev := s.sensors.Board.Add(sensors.Evidence{At: s.now(), Sensor: sn.Name(), Subject: "consult", Kind: "consult", Level: level, Claim: finding,
+		Data: map[string]any{"question": question, "confidence": confidence, "against": against, "sources": sources}})
+	return ev.ID
 }
 
 // evidenceTool reads the board; it is the orchestrator's main source.
@@ -137,10 +160,11 @@ func (s *Service) evidenceTool(args json.RawMessage) (string, error) {
 		Level  string `json:"level"`
 		Claim  string `json:"claim"`
 		Times  int    `json:"times,omitempty"`
+		ID     uint64 `json:"id"`
 	}
 	rows := make([]row, 0, len(ev))
 	for _, e := range ev {
-		rows = append(rows, row{e.At.Local().Format("15:04:05"), e.Sensor, e.Level.String(), e.Claim, e.Count})
+		rows = append(rows, row{e.At.Local().Format("15:04:05"), e.Sensor, e.Level.String(), e.Claim, e.Count, e.ID})
 	}
 	raw, _ := json.Marshal(rows)
 	return string(raw), nil

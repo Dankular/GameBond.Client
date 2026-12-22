@@ -53,7 +53,7 @@ How to write. The reader is a person glancing at a narrow report panel, not read
 - Under 90 words in all. Do not repeat the headline in the detail, and never describe in words what a chart shows.
 - NEXT only if absorption actually failed or was partial and the user can do something about that failure. Headroom, a weak line or "fixing it would help" is never a NEXT; it belongs in DETAIL, briefly, if at all. Never suggest cables, ports or ISPs for failures the bond absorbed, and never end a healthy or absorbed answer with advice.
 - Quiet is not proof. Never say something is settled, fixed or resolved because a short stretch was quiet, and never credit a restart: compare the quiet stretch with the usual gap between failures (several times it, at least 15 minutes) and say how long you actually observed. Your data starts when the client last started (stated below); before that only the durable outage counts in the brief exist. If you cannot yet tell, say "no failures in the N minutes since the client started; too early to call it".
-- You may schedule follow-up checks for yourself with schedule_followup (what to re-check and when, or on which event) and record what you concluded about an incident with record_conclusion. Schedule a follow-up only when you have found an active fault whose outcome you cannot know yet (is it recurring, does it stay fixed); never for a casual question or a healthy connection. Follow-ups are limited.`
+- You may schedule follow-up checks for yourself with schedule_followup (what to re-check and when, or on which event) and record what you concluded about an incident with record_conclusion. Keep your working hypotheses in the case file with case_update (open, supported or refuted, with the evidence ids for and against, written #N on the board); read the case file you are given and never re-propose a refuted hypothesis. Cite the evidence ids your headline rests on with CITE. Schedule a follow-up only when you have found an active fault whose outcome you cannot know yet (is it recurring, does it stay fixed); never for a casual question or a healthy connection. Follow-ups are limited.`
 
 // localTool is a tool the agent has beyond the read-only MCP set, because it changes the agent's own state.
 type localTool struct {
@@ -69,6 +69,8 @@ type runContext struct {
 	root     uint64          // the investigation this run continues, if any
 	title    string          // its chip label
 }
+
+func (rc runContext) caseKey() string { return caseKey(rc.incident, rc.root) }
 
 func (s *Service) localTools(rc runContext) map[string]localTool {
 	obj := func(props map[string]any, req ...string) map[string]any {
@@ -138,6 +140,23 @@ func (s *Service) localTools(rc runContext) map[string]localTool {
 			}
 			consults++
 			return s.Consult(rc.ctx, s.cfg(), p.Sensor, p.Question)
+		})
+	add("case_update", "Record or change one working hypothesis in this investigation's case file. status: open (being tested), supported (evidence for it, none against) or refuted (evidence rules it out). Give the evidence ids (#N from the board) that support it and that count against it.",
+		obj(map[string]any{"hypothesis": map[string]any{"type": "string", "description": "one sentence, e.g. 'Ethernet drops come from the USB adapter, not the cable'"}, "status": map[string]any{"type": "string", "enum": []string{"open", "supported", "refuted"}}, "for_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}}, "against_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}}}, "hypothesis", "status"),
+		func(a json.RawMessage) (string, error) {
+			var p struct {
+				Hypothesis string   `json:"hypothesis"`
+				Status     string   `json:"status"`
+				For        []uint64 `json:"for_ids"`
+				Against    []uint64 `json:"against_ids"`
+			}
+			if err := json.Unmarshal(a, &p); err != nil {
+				return "", err
+			}
+			if err := s.cases.Update(rc.caseKey(), p.Hypothesis, p.Status, p.For, p.Against); err != nil {
+				return "", err
+			}
+			return "case file updated", nil
 		})
 	add("list_followups", "The follow-ups waiting to run.", obj(map[string]any{}), func(json.RawMessage) (string, error) {
 		raw, _ := json.MarshalIndent(s.sched.Pending(), "", " ")
@@ -216,12 +235,17 @@ func (s *Service) runAgent(ctx context.Context, cfg Config, history []Message, r
 	rc.ctx = ctx
 	local := s.localTools(rc)
 	defs := s.toolDefs(local)
-	msgs := append([]Message{{Role: "system", Content: systemPrompt + s.briefContext()}}, history...)
+	sys := systemPrompt + s.briefContext()
+	if t := s.cases.Text(rc.caseKey()); t != "" {
+		sys += "\n\n" + t
+	}
+	msgs := append([]Message{{Role: "system", Content: sys}}, history...)
 	var added []Message
 	calls := 0
 	for round := 0; round < maxRounds; round++ {
 		reply, err := llm.Complete(ctx, msgs, defs, func(t string) { emit(Event{Type: "text", Text: t}) })
 		if err != nil {
+			s.health.errors.Add(1)
 			return added, "", err
 		}
 		msgs, added = append(msgs, reply), append(added, reply)
