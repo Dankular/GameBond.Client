@@ -60,6 +60,9 @@ type Options struct {
 	// Stack serves the read-only /api/stack/* and /api/l2/* views of the client's netstack
 	// (gvisorlink.StackView.API()). Nil answers 503 "stack view not attached".
 	Stack StackSource
+	// Mount adds guarded handlers (same token and Host check as the rest) under their patterns: the assistant's
+	// endpoints and the internal MCP server.
+	Mount map[string]http.Handler
 }
 
 // Server is a running dashboard.
@@ -93,6 +96,9 @@ func Start(o Options) (*Server, string, error) {
 	s := &Server{o: o, token: hex.EncodeToString(raw), l: l, cfAPI: o.CloudflareAPI}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", s.page)
+	for pattern, h := range o.Mount {
+		mux.HandleFunc(pattern, s.guard(h.ServeHTTP))
+	}
 	mux.HandleFunc("/widget", s.widgetPage)
 	mux.HandleFunc("/api/widget-asset", s.guard(s.widgetAsset))
 	mux.HandleFunc("/api/status", s.guard(s.status))
@@ -149,6 +155,9 @@ func (s *Server) authorised(r *http.Request) bool {
 	got := r.Header.Get("X-Token")
 	if got == "" {
 		got = r.URL.Query().Get("t")
+	}
+	if got == "" {
+		got = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	}
 	// A page on another origin cannot read the token, and the Host check stops
 	// DNS-rebinding pages from using a loopback listener.

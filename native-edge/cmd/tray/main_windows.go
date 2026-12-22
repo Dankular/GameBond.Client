@@ -6,6 +6,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"flag"
 	"fmt"
 	"gamebond.local/nativeedge/alerting"
@@ -101,6 +102,7 @@ func main() {
 	if atomicio.ReadJSONShared(abs(filepath.Join(".runtime", "app-history.json")), 4<<20, &appHistory) == nil {
 		journal.Ingest(appHistory.Events)
 	}
+	assist := newAssistantHost(abs, *configPath)
 	var busy atomic.Bool
 	var latest atomic.Value
 	var wifiRows atomic.Value
@@ -124,6 +126,7 @@ func main() {
 		doc["wifi"] = wifiRows.Load()
 		doc["protect_activity"] = appActivity.Sample(doc, time.Now())
 		journal.Observe(doc)
+		assist.Observe(doc)
 		latest.Store(doc)
 	}
 	control := func(command string) (map[string]any, error) {
@@ -169,7 +172,10 @@ func main() {
 			time.Sleep(time.Second)
 		}
 	}()
-	server, url, err := dashboard.Start(dashboard.Options{StatusPath: abs(*statusPath), ConfigPath: abs(*configPath), RootPath: absRoot, AssetsPath: abs(*assetsPath), Stack: dashboard.NewFileStack(filepath.Join(filepath.Dir(abs(*statusPath)), "stack-view.json")), Snapshot: sample, Control: control, Hardware: hardware, Log: logLines, Journal: journal})
+	assistCtx, stopAssist := context.WithCancel(context.Background())
+	defer stopAssist()
+	mounts := assist.Start(assistCtx, sample, logLines)
+	server, url, err := dashboard.Start(dashboard.Options{Mount: mounts, StatusPath: abs(*statusPath), ConfigPath: abs(*configPath), RootPath: absRoot, AssetsPath: abs(*assetsPath), Stack: dashboard.NewFileStack(filepath.Join(filepath.Dir(abs(*statusPath)), "stack-view.json")), Snapshot: sample, Control: control, Hardware: hardware, Log: logLines, Journal: journal})
 	if err != nil {
 		fail(err)
 	}

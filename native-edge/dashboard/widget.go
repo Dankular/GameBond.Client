@@ -66,6 +66,9 @@ var widgetNetwork []byte
 //go:embed widget_gateway.js
 var widgetGateway []byte
 
+//go:embed widget_assistant.js
+var widgetAssistant []byte
+
 func (s *Server) widgetPage(w http.ResponseWriter, r *http.Request) {
 	if !s.authorised(r) {
 		http.NotFound(w, r)
@@ -91,6 +94,7 @@ func (s *Server) widgetPage(w http.ResponseWriter, r *http.Request) {
 	page = bytes.ReplaceAll(page, []byte("__ENDPOINT_SCRIPT__"), widgetEndpoint)
 	page = bytes.ReplaceAll(page, []byte("__NETWORK_SCRIPT__"), widgetNetwork)
 	page = bytes.ReplaceAll(page, []byte("__GATEWAY_SCRIPT__"), widgetGateway)
+	page = bytes.ReplaceAll(page, []byte("__ASSISTANT_SCRIPT__"), widgetAssistant)
 	w.Write(bytes.ReplaceAll(page, []byte("__TOKEN__"), []byte(s.token)))
 }
 
