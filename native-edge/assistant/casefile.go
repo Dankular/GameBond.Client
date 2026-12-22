@@ -41,6 +41,9 @@ const (
 )
 
 func newCaseFiles(dir string, now func() time.Time) *CaseFiles {
+	if now == nil {
+		now = time.Now
+	}
 	c := &CaseFiles{now: now, cases: map[string]*Case{}}
 	if dir != "" {
 		c.path = filepath.Join(dir, "cases.json")

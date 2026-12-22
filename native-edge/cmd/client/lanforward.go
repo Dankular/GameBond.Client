@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"gamebond.local/nativeedge/gvisorlink"
+	"gamebond.local/nativeedge/svcmap"
 )
 
 // startLANForwards exposes web pages of bridged LAN devices on this PC only. The file lan-forward.txt in the
@@ -28,6 +29,10 @@ import (
 // MAC up in the live neighbor table and dials whatever address that MAC currently answers on, so a device that
 // renews onto another lease is still reached without editing this file or restarting the client.
 //
+// A target written "svc:ROLE:PORT" (roles: archer, wr3602be, devolo, dish) follows the service itself: the client
+// recognises the device by what it answers (see package svcmap), on whatever address or subnet it is on now, and
+// dials that. The verified map is published in service-map.json next to this file.
+//
 // Each accepted connection is dialed from the client's own gVisor stack through the virtual LAN NIC, so it
 // works while the tunnel is up and needs nothing from the Windows network stack. The listener must be a
 // loopback address: the forward is for this machine, never the open network. The device's own login is
@@ -37,6 +42,7 @@ func startLANForwards(ctx context.Context, link *gvisorlink.Link, dir string, lo
 	if err != nil {
 		return
 	}
+	var services *svcmap.Map
 	for _, line := range strings.Split(string(raw), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -45,6 +51,20 @@ func startLANForwards(ctx context.Context, link *gvisorlink.Link, dir string, lo
 		listen, target, ok := strings.Cut(line, "=")
 		if !ok {
 			logf("lan-forward: ignored %q (want listen=target)", line)
+			continue
+		}
+		if role, port, isSvc, err := parseServiceTarget(target); isSvc {
+			if err != nil {
+				logf("lan-forward: ignored %q: %v", line, err)
+				continue
+			}
+			if services == nil {
+				services = newServiceMap(ctx, link, dir, logf)
+			}
+			if ln := listenForward(ctx, strings.TrimSpace(listen), line, logf); ln != nil {
+				logf("lan-forward: %s -> service %s port %d (found by what it answers, wherever it is)", ln.Addr(), role, port)
+				go acceptServiceForwards(ctx, ln, link, services, role, port, logf)
+			}
 			continue
 		}
 		if mac, port, isMAC, err := parseMACTarget(target); isMAC {

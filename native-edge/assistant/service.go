@@ -216,7 +216,7 @@ func New(o Options) *Service {
 		path = o.StateDir + "/followups.json"
 	}
 	s.sched = NewScheduler(path)
-	s.cases = newCaseFiles(o.StateDir, o.Now)
+	s.cases = newCaseFiles(o.StateDir, s.now)
 	s.sched.now = s.now
 	return s
 }

@@ -12,6 +12,7 @@ import (
 
 	"github.com/Dankular/GameBond.Core/bond"
 
+	"gamebond.local/nativeedge/homenet"
 	"gamebond.local/nativeedge/nethistory"
 	"gamebond.local/nativeedge/netstate"
 	"gamebond.local/nativeedge/packets"
@@ -20,14 +21,16 @@ import (
 
 // Sources is where the tools read from. Every field may be nil; the tools that need it then say it is not available.
 type Sources struct {
-	Snapshot  func() map[string]any // the live status document
-	Log       func() []string       // the client's recent log lines
-	OutageDir string                // the durable outage log (.runtime/outages)
-	History   *nethistory.Store
-	State     *netstate.Engine  // the stateful overlay: line states, events, incidents
-	Sensors   *sensors.Manager  // the evidence board, when sensors are running
-	Packets   *packets.Analyzer // the flow table analyzer (the packet expert)
-	Now       func() time.Time  // tests
+	Snapshot       func() map[string]any // the live status document
+	Log            func() []string       // the client's recent log lines
+	OutageDir      string                // the durable outage log (.runtime/outages)
+	History        *nethistory.Store
+	State          *netstate.Engine  // the stateful overlay: line states, events, incidents
+	Sensors        *sensors.Manager  // the evidence board, when sensors are running
+	Packets        *packets.Analyzer // the flow table analyzer (the packet expert)
+	HomeNet        *homenet.Client   // HomeNet's read-only MCP service, when configured
+	ServiceMapPath string            // service-map.json written by the client
+	Now            func() time.Time  // tests
 }
 
 func (s Sources) now() time.Time {
@@ -133,7 +136,7 @@ func walk(v any, path string) (any, error) {
 
 // Tools returns the read-only tool set.
 func Tools(src Sources) []Tool {
-	return append(packetTools(src), []Tool{
+	return append(append(packetTools(src), homenetTools(src)...), []Tool{
 		{Name: "current_time", Description: "The client's local time now. Call it before reasoning about 'an hour ago' or 'this morning'.",
 			Schema: schema(map[string]any{}),
 			Run: func(context.Context, json.RawMessage) (any, error) {

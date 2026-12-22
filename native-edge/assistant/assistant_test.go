@@ -565,3 +565,17 @@ func TestConfidenceIsComputedFromEvidence(t *testing.T) {
 		t.Fatal("no citations is low", l)
 	}
 }
+
+// The tray builds the service without a test clock; the case file must work with the real one (it crashed the tray once).
+func TestServiceCaseFilesWorkWithTheDefaultClock(t *testing.T) {
+	s := New(Options{StateDir: t.TempDir()})
+	if err := s.cases.Update("incident 1", "a hypothesis", "open", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if s.cases.Text("incident 1") == "" {
+		t.Fatal("kept")
+	}
+	if c := newCaseFiles("", nil); c.Update("k", "x", "open", nil, nil) != nil {
+		t.Fatal("a nil clock falls back to the real one")
+	}
+}
