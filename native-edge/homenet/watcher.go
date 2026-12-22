@@ -90,7 +90,10 @@ func (w *Watcher) poll(ctx context.Context) {
 	_ = json.Unmarshal([]byte(txt), &s.Devices)
 	sort.Slice(s.Devices, func(i, j int) bool { return s.Devices[i].ID < s.Devices[j].ID })
 	if cl, err := w.c.Call(cctx, "list_clients", map[string]any{"limit": 300}); err == nil {
-		s.Clients = parseClients(cl)
+		s.Clients = parseClients(cl) // nil only when the answer could not be read
+	}
+	if s.Clients == nil { // a failed or slow call is "unknown", never "HomeNet has no clients": keep the last good list
+		s.Clients = w.Snapshot().Clients
 	}
 	if p, err := w.c.Call(cctx, "list_proposals", map[string]any{"status": "pending"}); err == nil {
 		var doc struct {
@@ -139,8 +142,8 @@ func (w *Watcher) Inject(s Snapshot) { w.set(s) }
 
 // parseClients accepts the tool's answer as a bare list or as an object holding one.
 func parseClients(txt string) []EndDevice {
-	var list []EndDevice
-	if json.Unmarshal([]byte(txt), &list) == nil {
+	list := []EndDevice{}
+	if json.Unmarshal([]byte(txt), &list) == nil && list != nil {
 		return list
 	}
 	var doc map[string]json.RawMessage

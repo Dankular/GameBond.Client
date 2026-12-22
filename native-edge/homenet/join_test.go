@@ -80,7 +80,7 @@ func TestGivenNamesOnlyCarryWhatSomeoneTypedIn(t *testing.T) {
 
 func TestAnOfflineDeviceOnlyGameBondRemembersIsNotAGap(t *testing.T) {
 	rows := Join([]map[string]any{{"mac": "0a:8f:95:ba:11:0b", "ip": "10.78.0.101", "name": "Jocelyn-s-S26", "state": "offline", "last_seen": float64(1797950000)},
-		{"mac": "be:67:f8:f3:5a:3e", "ip": "10.78.0.107", "name": "Rich-s-S21", "state": "online"}}, nil, nil, nil)
+		{"mac": "be:67:f8:f3:5a:3e", "ip": "10.78.0.107", "name": "Rich-s-S21", "state": "online"}}, []EndDevice{}, nil, nil)
 	for _, r := range rows {
 		switch r.Name {
 		case "Jocelyn-s-S26":
@@ -92,5 +92,27 @@ func TestAnOfflineDeviceOnlyGameBondRemembersIsNotAGap(t *testing.T) {
 				t.Fatal("online and unknown to HomeNet still is:", r)
 			}
 		}
+	}
+}
+
+func TestUnknownHomeNetClientListIsNotReportedAsEveryDeviceMissing(t *testing.T) {
+	gb := []map[string]any{{"mac": "c0:15:1b:b2:80:ac", "ip": "10.78.0.10", "name": "PS5", "state": "active"}}
+	if rows := Join(gb, nil, nil, nil); rows[0].Mismatch != "" {
+		t.Fatal("no client list yet is not a gap:", rows[0])
+	}
+	if rows := Join(gb, []EndDevice{}, nil, nil); rows[0].Mismatch == "" {
+		t.Fatal("an empty list that HomeNet really sent is a gap")
+	}
+}
+
+func TestParseClientsDistinguishesUnreadableFromEmpty(t *testing.T) {
+	if parseClients("not json") != nil {
+		t.Fatal("unreadable is nil")
+	}
+	if got := parseClients(`{"count":0,"clients":[]}`); got == nil || len(got) != 0 {
+		t.Fatal("an empty list HomeNet sent is empty, not unknown:", got)
+	}
+	if got := parseClients(`{"clients":[{"mac":"aa:bb:cc:00:00:01","active":true}]}`); len(got) != 1 {
+		t.Fatal(got)
 	}
 }

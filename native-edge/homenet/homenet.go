@@ -34,7 +34,7 @@ func DefaultConfig(root string) Config {
 	if i := strings.LastIndexAny(strings.TrimRight(root, `\/`), `\/`); i > 0 {
 		parent = root[:i]
 	}
-	return Config{URL: "http://127.0.0.1:8081/mcp", TokenFile: parent + `\HomeNet\.runtime\mcp.token`, Timeout: 5 * time.Second}
+	return Config{URL: "http://127.0.0.1:8081/mcp", TokenFile: parent + `\HomeNet\.runtime\mcp.token`, Timeout: 15 * time.Second} // HomeNet can take 10+ s to answer right after it starts
 }
 
 // ErrDown is returned when HomeNet cannot be reached or refuses the call; the text says what to do.

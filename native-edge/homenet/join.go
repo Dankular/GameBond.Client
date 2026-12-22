@@ -188,6 +188,9 @@ func Join(gb []map[string]any, clients []EndDevice, infra []Device, svc []Servic
 			}
 		}
 		switch {
+		case clients == nil && r.GameBond && !r.Infra:
+			// HomeNet's client list is not available (not read yet, or the last read failed): say nothing rather than
+			// call every device unknown to HomeNet
 		case r.GameBond && !r.HomeNet && !r.Infra && r.State != "online":
 			// remembered by GameBond, not on the network now: nothing for HomeNet to know yet
 		case r.GameBond && !r.HomeNet && !r.Infra:
