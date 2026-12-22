@@ -69,6 +69,33 @@ func homenetTools(src Sources) []Tool {
 				return json.RawMessage(txt), nil
 			}})
 	}
+	// Proposing a change only records a proposal in HomeNet; a person approves it in the GameBond panel. There is no approve tool.
+	for _, sp := range []struct {
+		tool, remote, desc string
+		props              map[string]any
+		required           []string
+	}{
+		{"homenet_propose_change", "propose_change", "Suggest a change to the home network, for example restarting a router that stopped answering. THIS CHANGES NOTHING: it records a proposal the user sees in the Network panel and must approve; you cannot approve it. Give device_id, one operation from homenet_proposals' allowed_operations, params where needed (client.block takes {\"mac\": ...}) and the evidence in reason, citing what you measured. Do not re-propose a change the user rejected unless something changed, and say what.",
+			map[string]any{"device_id": map[string]any{"type": "string"}, "operation": map[string]any{"type": "string"}, "params": map[string]any{"type": "object"}, "reason": map[string]any{"type": "string"}}, []string{"device_id", "operation", "reason"}},
+		{"homenet_proposals", "list_proposals", "Proposed changes and what became of them (pending, done, failed, rejected, expired), and the operations that may be proposed. Read-only.",
+			map[string]any{"status": map[string]any{"type": "string"}}, nil},
+	} {
+		sp := sp
+		out = append(out, Tool{Name: sp.tool, Description: sp.desc, Schema: schema(sp.props, sp.required...),
+			Run: func(ctx context.Context, a json.RawMessage) (any, error) {
+				args := map[string]any{}
+				if len(a) > 0 {
+					if err := json.Unmarshal(a, &args); err != nil {
+						return nil, err
+					}
+				}
+				txt, err := src.HomeNet.Call(ctx, sp.remote, args)
+				if err != nil {
+					return nil, err
+				}
+				return json.RawMessage(txt), nil
+			}})
+	}
 	return out
 }
 

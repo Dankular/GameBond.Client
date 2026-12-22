@@ -27,6 +27,7 @@ type Snapshot struct {
 	Problem   string           `json:"problem,omitempty"`
 	Devices   []Device         `json:"devices"`
 	Clients   []EndDevice      `json:"clients,omitempty"`
+	Proposals []map[string]any `json:"proposals,omitempty"` // changes agents asked for that wait for a person
 	Overview  map[string]any   `json:"overview,omitempty"`
 	Alerts    []map[string]any `json:"alerts,omitempty"`
 	Unhealthy []string         `json:"unhealthy,omitempty"` // devices whose management breaker is open
@@ -90,6 +91,14 @@ func (w *Watcher) poll(ctx context.Context) {
 	sort.Slice(s.Devices, func(i, j int) bool { return s.Devices[i].ID < s.Devices[j].ID })
 	if cl, err := w.c.Call(cctx, "list_clients", map[string]any{"limit": 300}); err == nil {
 		s.Clients = parseClients(cl)
+	}
+	if p, err := w.c.Call(cctx, "list_proposals", map[string]any{"status": "pending"}); err == nil {
+		var doc struct {
+			Proposals []map[string]any `json:"proposals"`
+		}
+		if json.Unmarshal([]byte(p), &doc) == nil {
+			s.Proposals = doc.Proposals
+		}
 	}
 	if ov, err := w.c.Call(cctx, "homenet_overview", nil); err == nil {
 		_ = json.Unmarshal([]byte(ov), &s.Overview)

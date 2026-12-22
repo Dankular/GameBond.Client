@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"gamebond.local/nativeedge/atomicio"
@@ -67,6 +68,45 @@ func (h *assistantHost) homenetHandler() http.Handler {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write([]byte(txt))
+	})
+	// Proposed changes: the panel lists them and the user approves or rejects. Only POSTs from the GUI reach the approver.
+	mux.HandleFunc("/api/homenet/proposals", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "read-only", http.StatusMethodNotAllowed)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+		defer cancel()
+		txt, err := h.homenet.Client().Call(ctx, "list_proposals", nil)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write([]byte(txt))
+	})
+	mux.HandleFunc("/api/homenet/proposals/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST only", http.StatusMethodNotAllowed)
+			return
+		}
+		rest := strings.TrimPrefix(r.URL.Path, "/api/homenet/proposals/")
+		id, verb, ok := strings.Cut(rest, "/")
+		if !ok || (verb != "approve" && verb != "reject") {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 70*time.Second)
+		defer cancel()
+		txt, err := h.approver.Decide(ctx, id, verb == "approve")
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		h.supervisorLog("proposal %s %sd by the user", id, verb)
+		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(txt))
 	})
 	mux.HandleFunc("/api/homenet/service-map", func(w http.ResponseWriter, r *http.Request) {

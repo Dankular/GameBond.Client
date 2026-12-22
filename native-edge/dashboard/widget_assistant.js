@@ -79,12 +79,26 @@ if(r.notes){const n=el('div','',r.notes);n.style.cssText='color:var(--mut);font-
 if(r.note){const n=el('div','',r.note);n.style.cssText='color:var(--mut);font-size:11px;padding:0 0 2px 18px';box.append(n)}
 if(r.mismatch){const n=el('div','',r.mismatch);n.style.cssText='color:'+COL.warn+';font-size:11px;padding:0 0 2px 18px';box.append(n)}}
 return box}
+async function decide(id,verb){const r=await fetch('/api/homenet/proposals/'+id+'/'+verb,{method:'POST',headers:H});if(!r.ok)throw new Error((await r.text()).trim()||r.status);return r.json()}
+function proposalsBox(props){const items=(props&&props.proposals)||[];const pend=items.filter(p=>p.status==='pending'),recent=items.filter(p=>p.status!=='pending').slice(0,3);
+if(!pend.length&&!recent.length)return null;const box=el('div');box.append(el('div','sec','Changes waiting for you'));
+for(const p of pend){const card=el('div','');card.style.cssText='border:1px solid '+COL.warn+';border-radius:8px;padding:8px;margin:4px 0;font-size:12px';
+card.append(el('div','',p.summary||p.operation));if(p.reason){const w=el('div','','Why: '+p.reason);w.style.cssText='color:var(--mut);margin-top:3px';card.append(w)}
+const row=el('div','');row.style.cssText='display:flex;gap:8px;margin-top:6px';const msg=el('small','');
+const go=el('button','','Approve'),no=el('button','','Reject');
+const done=t=>{go.disabled=no.disabled=true;msg.textContent=t};
+go.onclick=async()=>{if(!confirm((p.summary||p.operation)+(p.impact==='disruptive'?'\n\nThis will interrupt the network for a short while.':'')+'\n\nApprove?'))return;done('Running\u2026');try{const o=await decide(p.id,'approve');msg.textContent=o.status==='done'?'Done.':'It did not work: '+(o.error||o.status)}catch(e){msg.textContent='Could not approve: '+e.message;go.disabled=no.disabled=false}setTimeout(()=>{if(panel.classList.contains('open'))loadHome()},1500)};
+no.onclick=async()=>{done('Rejecting\u2026');try{await decide(p.id,'reject');msg.textContent='Rejected.'}catch(e){msg.textContent='Could not reject: '+e.message;go.disabled=no.disabled=false}setTimeout(()=>{if(panel.classList.contains('open'))loadHome()},800)};
+row.append(go,no,msg);card.append(row);box.append(card)}
+for(const p of recent){const r=el('div','lrow');r.append(el('i'),el('span','',p.summary||p.operation),el('small','',p.status==='failed'?'failed: '+(p.error||''):p.status));box.append(r)}
+return box}
 async function loadHome(){
 const wrap=el('div');wrap.append(el('div','sec','Home network'));
 let ov=null,devs=[],svc=null,lan=null;
 try{[ov,devs]=await Promise.all([hn('overview'),hn('devices')])}catch(e){wrap.append(noteEl('Home network is starting up with the client. Routers, the dish and end devices appear here in a moment.'));setTimeout(()=>{if(panel.classList.contains('open'))loadHome()},3000)}
 try{svc=await hn('service-map')}catch(e){}
 try{lan=await hn('lan')}catch(e){}
+let props=null;try{props=await hn('proposals')}catch(e){}
 if(ov){
 const al=(ov.active_alerts||[]);const t=el('div','tiles');
 t.appendChild(tile('Infrastructure',String((ov.infrastructure||{}).count??devs.length),((ov.infrastructure||{}).unreachable||[]).length?'bad':'ok'));
@@ -93,6 +107,7 @@ t.appendChild(tile('HomeNet alerts',String(al.length),al.length?'warn':'ok'));wr
 const at={};for(const s of (svc&&svc.services)||[])at[s.role]=s;
 wrap.appendChild(lanList(lan))}
 if(svc&&(svc.services||[]).length){const d=el('details'),s=el('summary','','Where GameBond found them');const l=el('div');for(const x of svc.services){const r=el('div','lrow');r.append(el('i'),el('span','',x.title),el('small','',x.addr+' \u00b7 '+(x.via==='lan'?'bridged LAN':'PC network')+(x.previous?' \u00b7 moved from '+x.previous:'')));l.appendChild(r)}for(const k in (svc.missing||{})){const r=el('div','lrow');r.append(el('i'),el('span','',k),el('small','','not found'));l.appendChild(r)}d.append(s,l);wrap.appendChild(d)}
+const pb=proposalsBox(props);if(pb)wrap.insertBefore(pb,wrap.children[1]||null);
 homeBox.replaceChildren(wrap)}
 function renderStatus(){sub.textContent=status.ready?(status.model+' \u00b7 '+status.gateway):(status.problem||'not ready');pro.textContent=status.proactive?'Auto-updates: on':'Auto-updates: off';pro.classList.toggle('on',!!status.proactive);send.disabled=busy||!status.ready;
 invBox.replaceChildren();for(const c of status.investigating||[]){const r=el('div','inv'+(c.running?' run':'')),d=el('i'),t=el('span','',c.title),w=el('small','',c.running?'checking now':c.next?'next check '+new Date(c.next).toLocaleTimeString().slice(0,5):'');r.title='Being investigated'+(c.sensor?' with the '+c.sensor+' sensor':'')+'. Click to ask where it stands.';r.append(d,t,w);r.onclick=()=>doAsk('Where does the investigation \u201c'+c.title+'\u201d stand?');invBox.appendChild(r)}}

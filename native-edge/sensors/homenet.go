@@ -21,13 +21,14 @@ type homenetSensor struct {
 	downSaid bool
 	state    map[string]string
 	alerts   map[string]bool
+	proposed map[string]bool
 	moved    map[string]time.Time
 	unhealth map[string]bool
 }
 
 // NewHomeNetSensor wraps the watcher; mapPath is the client's service-map.json ("" to skip it).
 func NewHomeNetSensor(w *homenet.Watcher, mapPath string) Sensor {
-	return &homenetSensor{w: w, mapPath: mapPath, state: map[string]string{}, alerts: map[string]bool{}, moved: map[string]time.Time{}, unhealth: map[string]bool{}}
+	return &homenetSensor{w: w, mapPath: mapPath, state: map[string]string{}, alerts: map[string]bool{}, proposed: map[string]bool{}, moved: map[string]time.Time{}, unhealth: map[string]bool{}}
 }
 
 func (*homenetSensor) Name() string { return "homenet" }
@@ -108,6 +109,19 @@ func (s *homenetSensor) Observe(o Obs) []Evidence {
 	if len(s.alerts) > 200 {
 		s.alerts = map[string]bool{}
 	}
+	for _, p := range snap.Proposals {
+		id := fmt.Sprint(p["id"])
+		if s.proposed[id] {
+			continue
+		}
+		s.proposed[id] = true
+		out = append(out, Evidence{Subject: "proposal " + id, Kind: "change_proposed", Level: Notable,
+			Claim: fmt.Sprintf("A change is waiting for your decision: %v", p["summary"]),
+			Data:  map[string]any{"why": fmt.Sprint(p["reason"]), "operation": p["operation"], "device": p["device_id"]}})
+	}
+	if len(s.proposed) > 200 {
+		s.proposed = map[string]bool{}
+	}
 	cur := map[string]bool{}
 	for _, id := range snap.Unhealthy {
 		cur[id] = true
@@ -161,7 +175,7 @@ func ruleHomeNet(ev []Evidence) []Insight {
 		if e.Sensor != "homenet" || e.Level < Notable {
 			continue
 		}
-		title := map[string]string{"infra_offline": "Home network device offline", "homenet_alert": "HomeNet alert", "unmanageable": "HomeNet cannot manage a device", "service_moved": "A home network service changed address"}[e.Kind]
+		title := map[string]string{"infra_offline": "Home network device offline", "homenet_alert": "HomeNet alert", "unmanageable": "HomeNet cannot manage a device", "service_moved": "A home network service changed address", "change_proposed": "A change needs your approval"}[e.Kind]
 		if title == "" {
 			title = "Home network"
 		}

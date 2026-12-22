@@ -1,8 +1,8 @@
 // Package homenet is the GameBond side of the HomeNet integration. HomeNet is a separate local service that manages the
 // home network's routers, gateways, the devolo and Starlink units and knows every end device; it exposes a read-only MCP
 // endpoint on loopback. This package calls that endpoint, keeps a cached picture for the sensors and the GUI, and never
-// calls anything that changes state (HomeNet offers no such tool over MCP, and this client sends only tools/call for the
-// read tools it is given).
+// changes anything by itself: over MCP it can read and it can *propose* a change (which only records the proposal). A
+// change runs only when a person approves it in the GUI, through Approver and HomeNet's separate approval token.
 //
 // The bearer token is read from HomeNet's own token file at call time and is never stored, logged or returned.
 package homenet

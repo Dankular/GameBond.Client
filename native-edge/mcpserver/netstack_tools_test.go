@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"gamebond.local/nativeedge/homenet"
 )
 
 func TestNetstackToolsReadThePublishedViewAndRefuseAStaleOne(t *testing.T) {
@@ -52,5 +54,19 @@ func TestNetstackToolsReadThePublishedViewAndRefuseAStaleOne(t *testing.T) {
 	}
 	if got := netstackTools(Sources{}); got != nil {
 		t.Fatal("no path, no tools")
+	}
+}
+
+func TestAgentsCanProposeChangesButNoToolApprovesOne(t *testing.T) {
+	tools := homenetTools(Sources{HomeNet: homenet.New(homenet.Config{}), ServiceMapPath: "x"})
+	names := map[string]bool{}
+	for _, tl := range tools {
+		names[tl.Name] = true
+		if strings.Contains(tl.Name, "approve") || strings.Contains(tl.Name, "reject") {
+			t.Fatal("agents must not be able to decide a proposal:", tl.Name)
+		}
+	}
+	if !names["homenet_propose_change"] || !names["homenet_proposals"] {
+		t.Fatal("agents can propose and read proposals:", names)
 	}
 }

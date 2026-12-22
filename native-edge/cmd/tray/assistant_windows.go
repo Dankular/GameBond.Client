@@ -38,6 +38,7 @@ type assistantHost struct {
 	packets    *packets.Analyzer
 	homenet    *homenet.Watcher
 	homenetSup *homenet.Supervisor
+	approver   *homenet.Approver
 }
 
 func newAssistantHost(abs func(string) string, configPath string) *assistantHost {
@@ -50,6 +51,7 @@ func newAssistantHost(abs func(string) string, configPath string) *assistantHost
 	h.sensors.Register(sensors.NewPacketSensor(h.packets))
 	// HomeNet is found next to the client root and called on loopback only; the watcher polls in its own goroutine.
 	h.homenet = homenet.NewWatcher(homenet.New(homenet.DefaultConfig(abs("."))), 30*time.Second)
+	h.approver = homenet.NewApprover(homenet.DefaultConfig(abs(".")))
 	h.sensors.Register(sensors.NewHomeNetSensor(h.homenet, abs(filepath.Join(".runtime", "service-map.json"))))
 	h.history.Load(h.histPath)
 	return h

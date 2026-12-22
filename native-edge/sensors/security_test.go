@@ -136,3 +136,21 @@ func TestHomeNetSensorInfrastructureOffline(t *testing.T) {
 		t.Fatal("HomeNet being down is information, said once", ev)
 	}
 }
+
+func TestHomeNetSensorRaisesAProposalOnceAndAsksForApproval(t *testing.T) {
+	w := homenet.NewWatcher(homenet.New(homenet.Config{}), time.Hour)
+	s := NewHomeNetSensor(w, "").(*homenetSensor)
+	now := time.Unix(1_800_000_000, 0)
+	snap := homenet.Snapshot{At: now, Up: true, Proposals: []map[string]any{{"id": "0123456789ab", "operation": "router.reboot", "device_id": "ax73", "summary": "Restart ax73. Its Wi-Fi drops for about a minute.", "reason": "no answer for 3 polls"}}}
+	w.Inject(snap)
+	s.Observe(Obs{Now: now})
+	ev := s.Observe(Obs{Now: now.Add(time.Minute)})
+	if len(ev) != 0 {
+		t.Fatal("it was already said on the first look; not again:", ev)
+	}
+	s2 := NewHomeNetSensor(w, "").(*homenetSensor)
+	ev = s2.Observe(Obs{Now: now})
+	if len(ev) != 1 || ev[0].Kind != "change_proposed" || ev[0].Level != Notable || !strings.Contains(ev[0].Claim, "waiting for your decision") {
+		t.Fatal(ev)
+	}
+}
