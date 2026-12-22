@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/netip"
 	"regexp"
 	"sort"
@@ -363,29 +364,12 @@ func (m *Map) probe(ctx context.Context, c Candidate, port int) Probe {
 		rw = tc
 	}
 	if port == 80 || port == 443 || port == 8080 || port == 8443 {
-		fmt.Fprintf(rw, "GET / HTTP/1.0\r\nHost: %s\r\nUser-Agent: gamebond-service-map\r\nConnection: close\r\n\r\n", c.Addr)
-		br := bufio.NewReader(io.LimitReader(rw, 8192))
-		line, _ := br.ReadString('\n')
-		if f := strings.Fields(line); len(f) >= 2 {
-			fmt.Sscan(f[1], &p.Status)
-		}
-		var hdr strings.Builder
-		for {
-			l, err := br.ReadString('\n')
-			if err != nil || strings.TrimSpace(l) == "" {
-				break
-			}
-			hdr.WriteString(l)
-			if k, v, ok := strings.Cut(l, ":"); ok && strings.EqualFold(k, "server") {
-				p.Server = strings.TrimSpace(v)
-			}
-		}
-		body, _ := io.ReadAll(br)
-		raw := hdr.String() + string(body)
-		if mt := titleRe.FindStringSubmatch(string(body)); mt != nil {
+		status, server, body := httpGet(rw, c.Addr.String(), "/")
+		p.Status, p.Server = status, server
+		if mt := titleRe.FindStringSubmatch(body); mt != nil {
 			p.Title = strings.TrimSpace(mt[1])
 		}
-		p.Body = strings.ToLower(raw)
+		p.Body = strings.ToLower(server + "\n" + body)
 		// TP-Link's front page is only a redirect; the model is on the page it points at.
 		if strings.Contains(p.Body, "url=/webpages/index.html") {
 			p.TPLink = true
@@ -415,12 +399,8 @@ func (m *Map) fetch(ctx context.Context, c Candidate, port int, path string) str
 		}
 		rw = tc
 	}
-	fmt.Fprintf(rw, "GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: gamebond-service-map\r\nConnection: close\r\n\r\n", path, c.Addr)
-	raw, _ := io.ReadAll(io.LimitReader(rw, 16384))
-	if i := strings.Index(string(raw), "\r\n\r\n"); i >= 0 {
-		return string(raw[i+4:])
-	}
-	return string(raw)
+	_, _, body := httpGet(rw, c.Addr.String(), path)
+	return body
 }
 
 // Snapshot is the published picture.
@@ -459,4 +439,18 @@ func (m *Map) Refresh(ctx context.Context) {
 		m.mu.Unlock()
 		_, _ = m.Resolve(ctx, r.Name)
 	}
+}
+
+// httpGet sends a plain HTTP/1.1 GET with only a Host header and reads the response by its Content-Length (or to the end,
+// capped). Small embedded web servers in home routers drop requests that carry extra headers such as Connection: close
+// or a User-Agent, so nothing else is sent; this is identification only and carries no credentials.
+func httpGet(rw io.ReadWriter, host, path string) (status int, server, body string) {
+	fmt.Fprintf(rw, "GET %s HTTP/1.1\r\nHost: %s\r\n\r\n", path, host)
+	resp, err := http.ReadResponse(bufio.NewReader(io.LimitReader(rw, 65536)), nil)
+	if err != nil {
+		return 0, "", ""
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 16384))
+	return resp.StatusCode, resp.Header.Get("Server"), string(raw)
 }
