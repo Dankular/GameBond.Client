@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -36,6 +37,7 @@ type assistantHost struct {
 	alertQ     chan assistant.Post
 	packets    *packets.Analyzer
 	homenet    *homenet.Watcher
+	homenetSup *homenet.Supervisor
 }
 
 func newAssistantHost(abs func(string) string, configPath string) *assistantHost {
@@ -141,6 +143,7 @@ func (h *assistantHost) Start(ctx context.Context, sample func() map[string]any,
 		StateDir: h.abs(filepath.Join(".runtime", "assistant"))})
 	go svc.Run(ctx)
 	go h.homenet.Run(ctx)
+	go h.superviseHomeNet(ctx, sample, h.supervisorLog)
 	go func() { // security cards also become balloons: the person may not have the panel open
 		ch, cancel := svc.Hub().Subscribe()
 		defer cancel()
@@ -186,4 +189,18 @@ func (h *assistantHost) config() assistant.Config {
 	}
 	home, _ := os.UserHomeDir()
 	return assistant.LoadConfig(doc, home)
+}
+
+// supervisorLog appends a timestamped line to .runtime/homenet-supervisor.log, starting over when it passes 1 MB.
+func (h *assistantHost) supervisorLog(format string, args ...any) {
+	path := h.abs(filepath.Join(".runtime", "homenet-supervisor.log"))
+	if st, err := os.Stat(path); err == nil && st.Size() > 1<<20 {
+		_ = os.Remove(path)
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	fmt.Fprintf(f, "%s %s\n", time.Now().Format("2006-01-02 15:04:05"), fmt.Sprintf(format, args...))
 }
