@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"gamebond.local/nativeedge/packets"
 )
 
 func secDoc(src, guard float64, devs ...map[string]any) map[string]any {
@@ -49,5 +51,28 @@ func TestSecurityNewDeviceAndSpoofing(t *testing.T) {
 func TestPrivateMAC(t *testing.T) {
 	if !privateMAC("da:ad:be:ef:00:02") || privateMAC("7c:e8:b1:28:da:54") {
 		t.Fatal("locally administered bit")
+	}
+}
+
+func TestPacketSensorReportsOnceAndRuleBuildsCard(t *testing.T) {
+	an := packets.New()
+	now := time.Unix(1_800_000_000, 0)
+	var fl []packets.Flow
+	for i := 0; i < 30; i++ {
+		fl = append(fl, packets.Flow{Proto: "tcp", Dst: "203.0.113." + string(rune('0'+i%10)) + string(rune('a'+i/10)) + ":80", State: "reset", Up: 60, MAC: "aa:bb:cc:00:00:01"})
+	}
+	an.Update(fl, []packets.Device{{MAC: "aa:bb:cc:00:00:01", IP: "10.78.0.50", Name: "Camera"}}, now)
+	s := NewPacketSensor(an)
+	ev := s.Observe(Obs{Now: now})
+	if len(ev) == 0 || ev[0].Level != Concerning {
+		t.Fatal(ev)
+	}
+	if again := s.Observe(Obs{Now: now.Add(time.Minute)}); len(again) != 0 {
+		t.Fatal("a standing finding is reported once", again)
+	}
+	ev[0].Sensor, ev[0].ID = "packet", 5
+	in := ruleSecurity(ev)
+	if len(in) == 0 || in[0].Device == nil || in[0].Device.Name != "Camera" || in[0].Text == "" || in[0].Followup == nil {
+		t.Fatal(in)
 	}
 }

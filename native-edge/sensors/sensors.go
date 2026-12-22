@@ -47,6 +47,9 @@ func NewManager(engine *netstate.Engine) *Manager {
 	return &Manager{Board: NewBoard(), engine: engine, sensors: []Sensor{&link{}, &loss{}, &exit{}, &host{}, &path{}, &internet{}, &security{}}}
 }
 
+// Register adds a sensor that needs something the manager does not own, such as the packet expert's flow analyzer.
+func (m *Manager) Register(s Sensor) { m.sensors = append(m.sensors, s) }
+
 // Started is when the sensors first saw data: the start of everything on the board.
 func (m *Manager) Started() time.Time { return m.started }
 

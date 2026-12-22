@@ -31,9 +31,13 @@ type stackDevice struct {
 	LastSeen  int64  `json:"last_seen"`
 }
 
+// The published file nests the list: {"devices": {"generated": ..., "devices": [...]}}. It was read as a flat list, which
+// failed to parse, so the join/leave balloons never fired.
 type stackDocument struct {
-	Generated int64         `json:"generated"`
-	Devices   []stackDevice `json:"devices"`
+	Generated int64 `json:"generated"`
+	Devices   struct {
+		Devices []stackDevice `json:"devices"`
+	} `json:"devices"`
 }
 
 func startDeviceNotices(stackPath, offFile string, sample func() map[string]any) *deviceNotices {
@@ -98,8 +102,8 @@ func (d *deviceNotices) loop() {
 			d.watcher.Reset() // missing or stale: do not guess
 			continue
 		}
-		rows := make([]alerting.DeviceRow, 0, len(sv.Devices))
-		for _, x := range sv.Devices {
+		rows := make([]alerting.DeviceRow, 0, len(sv.Devices.Devices))
+		for _, x := range sv.Devices.Devices {
 			rows = append(rows, alerting.DeviceRow{MAC: x.MAC, IP: x.IP, Name: x.Name, Vendor: x.Vendor,
 				Kind: x.Kind, Port: x.Port, FirstSeen: x.FirstSeen, LastSeen: x.LastSeen})
 		}

@@ -14,6 +14,7 @@ import (
 
 	"gamebond.local/nativeedge/nethistory"
 	"gamebond.local/nativeedge/netstate"
+	"gamebond.local/nativeedge/packets"
 	"gamebond.local/nativeedge/sensors"
 )
 
@@ -23,9 +24,10 @@ type Sources struct {
 	Log       func() []string       // the client's recent log lines
 	OutageDir string                // the durable outage log (.runtime/outages)
 	History   *nethistory.Store
-	State     *netstate.Engine // the stateful overlay: line states, events, incidents
-	Sensors   *sensors.Manager // the evidence board, when sensors are running
-	Now       func() time.Time // tests
+	State     *netstate.Engine  // the stateful overlay: line states, events, incidents
+	Sensors   *sensors.Manager  // the evidence board, when sensors are running
+	Packets   *packets.Analyzer // the flow table analyzer (the packet expert)
+	Now       func() time.Time  // tests
 }
 
 func (s Sources) now() time.Time {
@@ -131,7 +133,7 @@ func walk(v any, path string) (any, error) {
 
 // Tools returns the read-only tool set.
 func Tools(src Sources) []Tool {
-	return []Tool{
+	return append(packetTools(src), []Tool{
 		{Name: "current_time", Description: "The client's local time now. Call it before reasoning about 'an hour ago' or 'this morning'.",
 			Schema: schema(map[string]any{}),
 			Run: func(context.Context, json.RawMessage) (any, error) {
@@ -365,7 +367,7 @@ func Tools(src Sources) []Tool {
 				}
 				return strings.Join(out, "\n"), nil
 			}},
-	}
+	}...)
 }
 
 func overview(src Sources) (any, error) {

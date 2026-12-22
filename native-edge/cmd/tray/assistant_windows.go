@@ -14,6 +14,7 @@ import (
 	"gamebond.local/nativeedge/mcpserver"
 	"gamebond.local/nativeedge/nethistory"
 	"gamebond.local/nativeedge/netstate"
+	"gamebond.local/nativeedge/packets"
 	"gamebond.local/nativeedge/sensors"
 )
 
@@ -32,6 +33,7 @@ type assistantHost struct {
 	devAt      time.Time
 	devView    []any
 	alertQ     chan assistant.Post
+	packets    *packets.Analyzer
 }
 
 func newAssistantHost(abs func(string) string, configPath string) *assistantHost {
@@ -40,6 +42,8 @@ func newAssistantHost(abs func(string) string, configPath string) *assistantHost
 	h.stackPath = abs(filepath.Join(".runtime", "stack-view.json"))
 	h.alertQ = make(chan assistant.Post, 16)
 	h.sensors = sensors.NewManager(h.state)
+	h.packets = packets.New()
+	h.sensors.Register(sensors.NewPacketSensor(h.packets))
 	h.history.Load(h.histPath)
 	return h
 }
@@ -62,15 +66,27 @@ func (h *assistantHost) lanView() []any {
 	}
 	h.devAt = time.Now()
 	var doc struct {
-		Generated int64            `json:"generated"`
-		Devices   []map[string]any `json:"devices"`
+		Generated int64 `json:"generated"`
+		Devices   struct {
+			Devices []map[string]any `json:"devices"`
+		} `json:"devices"`
+		Flows struct {
+			Flows []packets.Flow `json:"flows"`
+		} `json:"flows"`
 	}
-	if err := atomicio.ReadJSONShared(h.stackPath, 4<<20, &doc); err != nil || doc.Generated == 0 || time.Since(time.Unix(doc.Generated, 0)) > 30*time.Second {
+	if err := atomicio.ReadJSONShared(h.stackPath, 8<<20, &doc); err != nil || doc.Generated == 0 || time.Since(time.Unix(doc.Generated, 0)) > 30*time.Second {
 		h.devView = nil // missing or stale: report nothing rather than guess
+		h.packets.Update(nil, nil, time.Now())
 		return nil
 	}
-	v := make([]any, 0, len(doc.Devices))
-	for _, d := range doc.Devices {
+	devs := make([]packets.Device, 0, len(doc.Devices.Devices))
+	for _, d := range doc.Devices.Devices {
+		s := func(k string) string { v, _ := d[k].(string); return v }
+		devs = append(devs, packets.Device{MAC: s("mac"), IP: s("ip"), Name: s("name"), Vendor: s("vendor")})
+	}
+	h.packets.Update(doc.Flows.Flows, devs, time.Now())
+	v := make([]any, 0, len(doc.Devices.Devices))
+	for _, d := range doc.Devices.Devices {
 		v = append(v, d)
 	}
 	h.devView = v
@@ -93,7 +109,7 @@ func (h *assistantHost) DrainAlerts() []assistant.Post {
 // Start runs the agent and the history saver and returns the handlers the dashboard mounts: /mcp for MCP clients (the
 // agent calls the same tools in-process) and /api/assistant/ for the sidebar.
 func (h *assistantHost) Start(ctx context.Context, sample func() map[string]any, logLines func() []string) map[string]http.Handler {
-	src := mcpserver.Sources{Snapshot: sample, Log: logLines, OutageDir: h.abs(filepath.Join(".runtime", "outages")), History: h.history, State: h.state, Sensors: h.sensors}
+	src := mcpserver.Sources{Snapshot: sample, Log: logLines, OutageDir: h.abs(filepath.Join(".runtime", "outages")), History: h.history, State: h.state, Sensors: h.sensors, Packets: h.packets}
 	// The redaction setting is read per call, so changing it in the config applies at once.
 	redact := func(s string) string {
 		if h.config().Redact {

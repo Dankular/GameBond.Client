@@ -164,20 +164,29 @@ func privateMAC(mac string) bool {
 func ruleSecurity(ev []Evidence) []Insight {
 	var out []Insight
 	for _, e := range ev {
-		if e.Sensor != "security" || e.Level < Notable {
+		if (e.Sensor != "security" && e.Sensor != "packet") || e.Level < Notable {
 			continue
 		}
 		why := str(e.Data["why"])
 		in := Insight{Key: "security:" + e.Subject + ":" + e.Kind, Kind: "security", Level: e.Level, Title: securityTitle(e), Headline: e.Claim,
 			Text: why, Evidence: []uint64{e.ID}}
-		if e.Kind == "new_device" {
+		if str(e.Data["mac"]) != "" {
 			in.Device = &Device{MAC: str(e.Data["mac"]), IP: str(e.Data["ip"]), Name: str(e.Data["name"]), Vendor: str(e.Data["vendor"])}
+		}
+		if e.Kind == "new_device" {
 			in.Facts = []Fact{{Label: "Device", Value: firstNonEmpty(in.Device.Name, in.Device.Vendor, "unknown"), Level: "warn"}}
 			if in.Device.IP != "" {
 				in.Facts = append(in.Facts, Fact{Label: "Address", Value: in.Device.IP})
 			}
 			if in.Device.Vendor != "" && in.Device.Vendor != in.Device.Name {
 				in.Facts = append(in.Facts, Fact{Label: "Vendor", Value: in.Device.Vendor})
+			}
+		} else if e.Sensor == "packet" {
+			if in.Device != nil {
+				in.Facts = append(in.Facts, Fact{Label: "Device", Value: firstNonEmpty(in.Device.Name, in.Device.Vendor, in.Device.IP, "unknown"), Level: "warn"})
+			}
+			if t := str(e.Data["target"]); t != "" {
+				in.Facts = append(in.Facts, Fact{Label: "Target", Value: t})
 			}
 		} else {
 			in.Facts = []Fact{{Label: "Seen", Value: fmt.Sprintf("%.0f", f64(e.Data["count"])), Level: "bad"}}
@@ -205,6 +214,16 @@ func securityTitle(e Evidence) string {
 		return "A switch or bridge was plugged in"
 	case "arp_scan":
 		return "Something is scanning the network"
+	case "scan_like":
+		return "A device is probing many destinations"
+	case "port_sweep":
+		return "A device is scanning ports on one host"
+	case "one_sided_upload":
+		return "A device is uploading a lot and receiving nothing"
+	case "risky_port":
+		return "A device connected to a remote-access port"
+	case "regular_checkin":
+		return "A device contacts one server on a fixed timer"
 	}
 	return "Unusual activity on the LAN"
 }
