@@ -45,6 +45,11 @@ func lossCauses(s client.Snapshot) map[string]any {
 		"local": map[string]any{
 			"delivery_queue_full": s.Loop.DeliverDropped, "socket_send_errors": s.Sender.SocketErrors,
 			"queue_expired": s.Queue.Expired, "queue_rejected": s.Queue.Rejected, "wire_limited": s.Sender.WireLimited,
+			"loop_stalls": s.Receiver.LoopStalls, "loop_stall_max_ms": s.Receiver.LoopStallMaxMS,
+			"queue_expired_bulk": s.Queue.ExpiredBulk, "queue_expired_untried": s.Queue.ExpiredBulkUntried,
+			"queue_expired_all_lines_down": s.Queue.ExpiredBulkAllDown, "queue_expired_after_pump_gap": s.Queue.ExpiredBulkAfterGap,
+			"queue_expired_wait_max_ms": s.Queue.ExpiredBulkWaitMaxMS, "queue_expired_wait_sum_ms": s.Queue.ExpiredBulkWaitSumMS,
+			"pump_gap_max_ms": s.Queue.PumpGapMaxMS, "pump_gap_over_50ms": s.Queue.PumpGapOver50ms, "pump_gap_over_250ms": s.Queue.PumpGapOver250ms,
 			"reorder_buffer_dropped": s.Reorder.DroppedPackets, "reorder_capacity_flushes": s.Reorder.CapacityFlushes,
 			"os_udp_receive_errors": osErrors,
 		},
