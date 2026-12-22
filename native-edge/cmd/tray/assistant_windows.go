@@ -117,7 +117,7 @@ func (h *assistantHost) DrainAlerts() []assistant.Post {
 // Start runs the agent and the history saver and returns the handlers the dashboard mounts: /mcp for MCP clients (the
 // agent calls the same tools in-process) and /api/assistant/ for the sidebar.
 func (h *assistantHost) Start(ctx context.Context, sample func() map[string]any, logLines func() []string) map[string]http.Handler {
-	src := mcpserver.Sources{Snapshot: sample, Log: logLines, OutageDir: h.abs(filepath.Join(".runtime", "outages")), History: h.history, State: h.state, Sensors: h.sensors, Packets: h.packets, HomeNet: h.homenet.Client(), ServiceMapPath: h.abs(filepath.Join(".runtime", "service-map.json"))}
+	src := mcpserver.Sources{Snapshot: sample, Log: logLines, OutageDir: h.abs(filepath.Join(".runtime", "outages")), History: h.history, State: h.state, Sensors: h.sensors, Packets: h.packets, HomeNet: h.homenet.Client(), ServiceMapPath: h.abs(filepath.Join(".runtime", "service-map.json")), StackPath: h.stackPath}
 	// The redaction setting is read per call, so changing it in the config applies at once.
 	redact := func(s string) string {
 		if h.config().Redact {

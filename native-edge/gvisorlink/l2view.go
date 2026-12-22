@@ -53,6 +53,8 @@ type model struct {
 	serverIP    netip.Addr
 	devices     map[string]*Device // by lower-case MAC
 	conflicts   []Conflict
+	bridged     []Bridged
+	proxies     map[string]bool // Ethernet sources of Wi-Fi client bridges (config proxy_sources)
 	ipToMAC     map[netip.Addr]string
 }
 
@@ -103,6 +105,12 @@ func (v *StackView) build() *model {
 			}
 			mk := macKey(row.MAC)
 			m.leases = append(m.leases, leaseRow{mac: mk, ip: row.IP.String(), name: row.Hostname, issued: row.Granted.Unix(), expires: row.Expires.Unix(), reserved: reserved[mk]})
+		}
+	}
+	if cfg := v.l.dhcpCfg; cfg != nil && len(cfg.ProxySources) > 0 {
+		m.proxies = map[string]bool{}
+		for mac := range cfg.ProxySources {
+			m.proxies[macKey(mac)] = true
 		}
 	}
 	m.joinDevices()
@@ -275,7 +283,7 @@ func (m *model) findConflicts() {
 				lanIPs[n.mac] = map[string]bool{}
 			}
 			lanIPs[n.mac][n.ip.String()] = true
-			if !m.hasLeaseOrReservation(n.mac) {
+			if !m.hasLeaseOrReservation(n.mac) && !m.isBridge(n.mac) {
 				m.conflict("arp_without_lease", n.ip.String()+" answers from "+n.mac+" with no lease or reservation", n.mac, n.ip.String())
 			}
 		}
@@ -287,6 +295,10 @@ func (m *model) findConflicts() {
 		}
 		for mac := range byIP[ip] {
 			if mac != r.mac {
+				if m.isBridge(mac) {
+					m.explain(r.ip, r.mac, mac, sameUnit(r.mac, mac))
+					continue
+				}
 				m.conflict("reservation_held_elsewhere", r.ip+" is reserved for "+r.mac+" but answers from "+mac, r.mac, r.ip)
 			}
 		}
@@ -298,6 +310,10 @@ func (m *model) findConflicts() {
 		}
 		for mac := range byIP[ip] {
 			if mac != l.mac && !l.reserved {
+				if m.isBridge(mac) {
+					m.explain(l.ip, l.mac, mac, sameUnit(l.mac, mac))
+					continue
+				}
 				m.conflict("duplicate_ip", l.ip+" is leased to "+l.mac+" but answers from "+mac, mac, l.ip)
 			}
 		}
@@ -309,11 +325,20 @@ func (m *model) findConflicts() {
 	sort.Slice(ips, func(i, j int) bool { return ips[i].Less(ips[j]) })
 	for _, ip := range ips {
 		if macs := sortedKeys(byIP[ip]); len(macs) > 1 {
+			bridge := 0
+			for _, mac := range macs {
+				if m.isBridge(mac) {
+					bridge++
+				}
+			}
+			if bridge > 0 && len(macs)-bridge <= 1 {
+				continue // a Wi-Fi bridge relays for the one device that owns the address
+			}
 			m.conflict("duplicate_ip", ip.String()+" is claimed by "+strings.Join(macs, ", "), macs[0], ip.String())
 		}
 	}
 	for _, mac := range sortedKeys(lanIPs) {
-		if addrs := sortedKeys(lanIPs[mac]); len(addrs) > 1 {
+		if addrs := sortedKeys(lanIPs[mac]); len(addrs) > 1 && !m.isBridge(mac) {
 			m.conflict("mac_multi_ip", mac+" answers for "+strings.Join(addrs, ", "), mac, addrs[0])
 		}
 	}
@@ -328,6 +353,55 @@ func (m *model) findConflicts() {
 			d.Attention = append(d.Attention, "arp_conflict")
 		}
 	}
+}
+
+// Bridged says an address is answered by a Wi-Fi client bridge on behalf of the device that owns it. It is not a
+// conflict: a repeater or powerline adapter that joined the Wi-Fi as a client answers for the devices behind it.
+type Bridged struct {
+	IP     string `json:"ip"`
+	MAC    string `json:"mac"` // the device that owns the address
+	Via    string `json:"via"` // the bridge that answers for it
+	Reason string `json:"reason"`
+}
+
+// isBridge reports whether mac is a configured Wi-Fi client bridge, or another address of the same unit (a unit's
+// radios and LAN port share octets 2 to 5, like the devolo's 88:fc:a6:30:4f:08 and 8e:fc:a6:30:4f:07).
+func (m *model) isBridge(mac string) bool {
+	if m.proxies[mac] {
+		return true
+	}
+	tail := macTail(mac)
+	for p := range m.proxies {
+		if tail != "" && macTail(p) == tail {
+			return true
+		}
+	}
+	return false
+}
+
+func macTail(mac string) string {
+	p := strings.Split(strings.ToLower(mac), ":")
+	if len(p) != 6 {
+		return ""
+	}
+	return strings.Join(p[1:5], ":")
+}
+
+func sameUnit(a, b string) bool { return macTail(a) != "" && macTail(a) == macTail(b) }
+
+func (m *model) explain(ip, owner, via string, same bool) {
+	for _, b := range m.bridged {
+		if b.IP == ip && b.MAC == owner && b.Via == via {
+			return
+		}
+	}
+	reason := owner + " sits behind the Wi-Fi bridge " + via + ", which answers ARP for it"
+	if same {
+		reason = ip + " is the bridge's own address, answered from its Wi-Fi client address " + via + " (same unit as " + owner + ")"
+	} else if d := m.devices[owner]; d != nil {
+		d.Via = via
+	}
+	m.bridged = append(m.bridged, Bridged{IP: ip, MAC: owner, Via: via, Reason: reason})
 }
 
 func (m *model) conflict(kind, detail, mac, ip string) {
@@ -382,6 +456,7 @@ type Device struct {
 	LastSeen      int64      `json:"last_seen"`
 	LeaseExpires  int64      `json:"lease_expires"`
 	NeighborState string     `json:"neighbor_state"`
+	Via           string     `json:"via,omitempty"` // the Wi-Fi bridge that answers ARP for it, when it sits behind one
 	Flows         int        `json:"flows"`
 	BytesUp       uint64     `json:"bytes_up"`
 	BytesDown     uint64     `json:"bytes_down"`
@@ -436,6 +511,14 @@ func (v *StackView) devicesFrom(m *model) DevicesView {
 		}
 		return a.MAC < b.MAC
 	})
+	kept := list[:0]
+	for _, d := range list {
+		if forgettable(d, m.now) {
+			continue
+		}
+		kept = append(kept, d)
+	}
+	list = kept
 	for _, d := range list {
 		if len(out.Devices) >= v.cap() {
 			out.Truncated = true
@@ -461,6 +544,19 @@ func (v *StackView) devicesFrom(m *model) DevicesView {
 		}
 	}
 	return out
+}
+
+// forgetAfter is how long a device that is not on the network, holds no lease and has no reservation stays in the list.
+const forgetAfter = 24 * time.Hour
+
+// forgettable reports whether an old entry should leave the device list: offline, not reserved, no lease running and
+// either never seen or not seen for forgetAfter. Anything flagged for attention stays. Reservations are configuration and stay; the stored lease and
+// segment records are not deleted, only the list stops showing the device.
+func forgettable(d *Device, now time.Time) bool {
+	if d.State != "offline" || d.Kind == "reserved" || d.LeaseExpires > now.Unix() || len(d.Attention) > 0 {
+		return false
+	}
+	return d.LastSeen == 0 || now.Unix()-d.LastSeen > int64(forgetAfter.Seconds())
 }
 
 func parseAddr(s string) netip.Addr {
@@ -693,6 +789,7 @@ type UnansweredView struct {
 type ARPView struct {
 	Entries     []ARPEntry     `json:"entries"`
 	Conflicts   []Conflict     `json:"conflicts"`
+	Bridged     []Bridged      `json:"bridged"`
 	Unanswered  UnansweredView `json:"unanswered"`
 	Truncated   bool           `json:"truncated"`
 	Unavailable []string       `json:"unavailable"`
@@ -719,7 +816,7 @@ func (v *StackView) arpEntries(m *model) []ARPEntry {
 // unanswered-frame counters.
 func (v *StackView) ARP() ARPView {
 	m := v.build()
-	out := ARPView{Entries: v.arpEntries(m), Conflicts: m.conflicts, Truncated: m.neighTrunc,
+	out := ARPView{Entries: v.arpEntries(m), Conflicts: m.conflicts, Bridged: append([]Bridged{}, m.bridged...), Truncated: m.neighTrunc,
 		Unavailable: []string{
 			"arp_without_lease is checked on the lan NIC only: the app and bond NICs legitimately hold the exit and the tunnel peers, which have no leases",
 			"unanswered.recent holds the last 8 frames; totals and reasons are complete",

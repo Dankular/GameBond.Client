@@ -30,6 +30,7 @@ type Sources struct {
 	Packets        *packets.Analyzer // the flow table analyzer (the packet expert)
 	HomeNet        *homenet.Client   // HomeNet's read-only MCP service, when configured
 	ServiceMapPath string            // service-map.json written by the client
+	StackPath      string            // stack-view.json: the client netstack's ARP, DHCP, routes, NAT and device views
 	Now            func() time.Time  // tests
 }
 
@@ -136,7 +137,7 @@ func walk(v any, path string) (any, error) {
 
 // Tools returns the read-only tool set.
 func Tools(src Sources) []Tool {
-	return append(append(packetTools(src), homenetTools(src)...), []Tool{
+	return append(append(append(packetTools(src), homenetTools(src)...), netstackTools(src)...), []Tool{
 		{Name: "current_time", Description: "The client's local time now. Call it before reasoning about 'an hour ago' or 'this morning'.",
 			Schema: schema(map[string]any{}),
 			Run: func(context.Context, json.RawMessage) (any, error) {
