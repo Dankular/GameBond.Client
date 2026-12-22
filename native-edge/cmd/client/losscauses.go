@@ -1,6 +1,7 @@
 package main
 
 import (
+	"sort"
 	"strconv"
 
 	"github.com/Dankular/GameBond.Core/bond"
@@ -45,6 +46,7 @@ func lossCauses(s client.Snapshot) map[string]any {
 		"local": map[string]any{
 			"delivery_queue_full": s.Loop.DeliverDropped, "socket_send_errors": s.Sender.SocketErrors,
 			"queue_expired": s.Queue.Expired, "queue_rejected": s.Queue.Rejected, "wire_limited": s.Sender.WireLimited,
+			"queue_expired_by_tag": expiredByTag(s), "queue_expired_top_flows": expiredTopFlows(s),
 			"loop_stalls": s.Receiver.LoopStalls, "loop_stall_max_ms": s.Receiver.LoopStallMaxMS,
 			"queue_expired_bulk": s.Queue.ExpiredBulk, "queue_expired_untried": s.Queue.ExpiredBulkUntried,
 			"queue_expired_all_lines_down": s.Queue.ExpiredBulkAllDown, "queue_expired_after_pump_gap": s.Queue.ExpiredBulkAfterGap,
@@ -82,4 +84,32 @@ func refusedDatagrams(s client.Snapshot) map[string]any {
 		}
 	}
 	return map[string]any{"kinds": kinds, "by_line": lines, "damaged_in_flight": damaged, "arrived_intact": intact}
+}
+
+// expiredByTag lists the class tags that lost packets in the send queue, as "tag": count.
+func expiredByTag(s client.Snapshot) map[string]uint64 {
+	out := map[string]uint64{}
+	for tag, n := range s.Queue.ExpiredByTag {
+		if n > 0 {
+			out[strconv.Itoa(tag)] = n
+		}
+	}
+	return out
+}
+
+// expiredTopFlows names the flows that lost the most packets in the send queue, worst first, with how long their expired
+// packets had waited.
+func expiredTopFlows(s client.Snapshot) []map[string]any {
+	flows := make([]bond.ExpiredFlow, 0, len(s.Queue.ExpiredFlows))
+	for _, e := range s.Queue.ExpiredFlows {
+		if e.Count > 0 {
+			flows = append(flows, e)
+		}
+	}
+	sort.Slice(flows, func(i, j int) bool { return flows[i].Count > flows[j].Count })
+	out := make([]map[string]any, 0, len(flows))
+	for _, e := range flows {
+		out = append(out, map[string]any{"flow": e.Flow, "expired": e.Count, "priority": e.Priority, "wait_min_ms": e.MinWaitMS, "wait_max_ms": e.MaxWaitMS})
+	}
+	return out
 }
