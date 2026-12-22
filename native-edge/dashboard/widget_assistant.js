@@ -71,7 +71,8 @@ const rows=lan.rows,gap=rows.filter(r=>r.mismatch).length;
 const head=el('div','',rows.filter(r=>r.state==='online').length+' of '+rows.length+' devices online'+(gap?' \u00b7 '+gap+' known to only one of GameBond and HomeNet':''));head.style.cssText='color:var(--mut);font-size:12px;padding:4px 0';box.append(head);
 for(const r of rows){const row=el('div','lrow'),i=el('i');i.style.background=r.state==='online'?COL.ok:'#b8bec7';
 const who=el('span','',r.name+(r.infra?' \u00b7 '+(r.role||'infrastructure'):''));
-const bits=[r.ip,r.vendor].filter(Boolean).join(' \u00b7 ');row.append(i,who,el('small','',bits));
+const ago=s=>{const m=Math.round((Date.now()/1000-s)/60);return m<2?'just now':m<120?m+' min ago':m<2880?Math.round(m/60)+' h ago':Math.round(m/1440)+' days ago'};
+const bits=[r.ip,r.vendor,r.state!=='online'?(r.last_seen?'offline, last seen '+ago(r.last_seen):'offline, never seen live'):''].filter(Boolean).join(' \u00b7 ');row.append(i,who,el('small','',bits));
 row.title=(r.mac?'MAC '+r.mac+'\n':'')+'GameBond: '+(r.in_gamebond?'sees it':'does not see it')+'\nHomeNet: '+(r.in_homenet?'knows it':'does not list it')+(r.name_from?'\nName from '+r.name_from:'');
 box.append(row);
 if(r.notes){const n=el('div','',r.notes);n.style.cssText='color:var(--mut);font-size:11px;padding:0 0 2px 18px';box.append(n)}

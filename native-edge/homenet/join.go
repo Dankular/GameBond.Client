@@ -38,6 +38,7 @@ type Row struct {
 	HomeNet     bool   `json:"in_homenet"`
 	Mismatch    string `json:"mismatch,omitempty"` // plain words when only one side knows it
 	Note        string `json:"note,omitempty"`
+	LastSeen    int64  `json:"last_seen,omitempty"` // unix seconds, from GameBond's neighbor table, 0 if never
 	BytesDown   any    `json:"bytes_down,omitempty"`
 	BytesUp     any    `json:"bytes_up,omitempty"`
 	Attention   string `json:"attention,omitempty"`
@@ -88,6 +89,12 @@ func Join(gb []map[string]any, clients []EndDevice, infra []Device, svc []Servic
 		switch strings.ToLower(str(d, "state")) {
 		case "gone", "offline", "stale", "expired":
 			r.State = "offline"
+		}
+		switch v := d["last_seen"].(type) {
+		case float64:
+			r.LastSeen = int64(v)
+		case int64:
+			r.LastSeen = v
 		}
 		if a, _ := d["attention"].(string); a != "" {
 			r.Attention = a
@@ -181,6 +188,8 @@ func Join(gb []map[string]any, clients []EndDevice, infra []Device, svc []Servic
 			}
 		}
 		switch {
+		case r.GameBond && !r.HomeNet && !r.Infra && r.State != "online":
+			// remembered by GameBond, not on the network now: nothing for HomeNet to know yet
 		case r.GameBond && !r.HomeNet && !r.Infra:
 			r.Mismatch = "GameBond sees it on the LAN; HomeNet does not list it (it is not behind a router HomeNet polls)"
 		case r.HomeNet && !r.GameBond && !r.Infra:

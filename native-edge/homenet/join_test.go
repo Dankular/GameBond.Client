@@ -77,3 +77,20 @@ func TestGivenNamesOnlyCarryWhatSomeoneTypedIn(t *testing.T) {
 		t.Fatal(g)
 	}
 }
+
+func TestAnOfflineDeviceOnlyGameBondRemembersIsNotAGap(t *testing.T) {
+	rows := Join([]map[string]any{{"mac": "0a:8f:95:ba:11:0b", "ip": "10.78.0.101", "name": "Jocelyn-s-S26", "state": "offline", "last_seen": float64(1797950000)},
+		{"mac": "be:67:f8:f3:5a:3e", "ip": "10.78.0.107", "name": "Rich-s-S21", "state": "online"}}, nil, nil, nil)
+	for _, r := range rows {
+		switch r.Name {
+		case "Jocelyn-s-S26":
+			if r.Mismatch != "" || r.State != "offline" || r.LastSeen != 1797950000 {
+				t.Fatal("offline and remembered is not a gap:", r)
+			}
+		case "Rich-s-S21":
+			if r.Mismatch == "" {
+				t.Fatal("online and unknown to HomeNet still is:", r)
+			}
+		}
+	}
+}
