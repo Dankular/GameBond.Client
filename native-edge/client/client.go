@@ -124,6 +124,9 @@ type Config struct {
 	// OnDeafRecycle is called on the loop goroutine when an uplink that has a link and an address but has
 	// received nothing for DeafRecycleAfter was moved to a fresh source port.
 	OnDeafRecycle func(uplink int, silent time.Duration)
+	// OnLoopStart runs on the goroutine that runs the engine loop, before its first pass. It may pin that goroutine to its
+	// OS thread and raise the thread's priority; the func it returns is called when the loop ends.
+	OnLoopStart func() (undo func())
 }
 
 type inbound struct {
@@ -438,6 +441,11 @@ func (c *Client) Run(ctx context.Context) error {
 	defer tick.Stop()
 	closed := make(chan time.Time) // always ready: used to poll instead of sleeping
 	close(closed)
+	if c.cfg.OnLoopStart != nil {
+		if undo := c.cfg.OnLoopStart(); undo != nil {
+			defer undo()
+		}
+	}
 	nextBulk := hrclock.Now()
 	lastSnap := time.Time{}
 	var lastHouse time.Time

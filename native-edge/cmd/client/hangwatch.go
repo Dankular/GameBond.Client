@@ -121,6 +121,7 @@ func watchBeat(loop, deliver time.Time) time.Time {
 // startHangWatch runs until ctx ends. beat reports the engine loop's last pass; exit ends the process.
 func startHangWatch(ctx context.Context, runtimeDir string, beat func() time.Time, logf func(string, ...any), recoverFn func() error, exit func(int)) {
 	det := &hangDetector{after: hangAfter}
+	go sampleStalls(ctx, runtimeDir, beat, logf)
 	go func() {
 		tick := time.NewTicker(hangCheckEvery)
 		defer tick.Stop()

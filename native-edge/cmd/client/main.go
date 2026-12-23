@@ -620,7 +620,7 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 			b, _ := json.Marshal(map[string]any{"status": "exit_failover", "from": from.String(), "to": to.String(), "reason": reason})
 			fmt.Println(string(b))
 			sr.NoteSwitch(from, to, reason)
-		}, OnDeafRecycle: func(line int, silent time.Duration) {
+		}, OnLoopStart: boostLoopThread, OnDeafRecycle: func(line int, silent time.Duration) {
 			b, _ := json.Marshal(map[string]any{"status": "deaf_line_recycled", "uplink": line, "silent_ms": silent.Milliseconds()})
 			fmt.Println(string(b))
 		}, OnProvisioning: func(p *bond.GatewayProvisioning) {
