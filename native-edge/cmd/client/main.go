@@ -622,7 +622,7 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 			b, _ := json.Marshal(map[string]any{"status": "exit_failover", "from": from.String(), "to": to.String(), "reason": reason})
 			fmt.Println(string(b))
 			sr.NoteSwitch(from, to, reason)
-		}, OnLoopStart: boostLoopThread, OnDeafRecycle: func(line int, silent time.Duration) {
+		}, OnDeafRecycle: func(line int, silent time.Duration) {
 			b, _ := json.Marshal(map[string]any{"status": "deaf_line_recycled", "uplink": line, "silent_ms": silent.Milliseconds()})
 			fmt.Println(string(b))
 		}, OnProvisioning: func(p *bond.GatewayProvisioning) {
@@ -848,6 +848,7 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 	go func() { errs <- bridge.Pump(stdout) }()
 	go func() {
 		var health bond.Health
+		var lines lineWatch
 		var metrics *metricsLog
 		if *statusPath != "" {
 			metrics = newMetricsLog(filepath.Join(filepath.Dir(*statusPath), "metrics.jsonl"))
@@ -865,6 +866,11 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 				timeouts[i] = q.FeedbackTimeoutRatio
 			}
 			alarms := health.Observe(s.Receiver.FeedbackReceived, s.Receiver.FeedbackRejected, timeouts)
+			lineNames, lineUp := make([]string, len(s.Paths)), make([]bool, len(s.Paths))
+			for i, p := range s.Paths {
+				lineNames[i], lineUp[i] = fmt.Sprint(lineStatus(cfg, p.Local)["name"]), p.Healthy
+			}
+			alarms = append(alarms, lines.observe(lineNames, lineUp)...)
 			curAlarms.Store(&alarms)
 			if text := fmt.Sprint(alarms); text != lastAlarms {
 				lastAlarms = text

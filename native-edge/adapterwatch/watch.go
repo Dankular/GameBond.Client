@@ -29,7 +29,24 @@ type Slot struct {
 // PlanInventory resolves stable identities first; address-only configs retain
 // their existing pinning behavior. Missing/offline slots never use a wildcard.
 func PlanInventory(slots []Slot, adapters []uplink.Adapter, lookup Lookup) ([]uplink.Spec, []bool) {
-	specs, available := Plan(slots, lookup)
+	// A slot with a stable identity is resolved from the inventory below and its address lookup would be
+	// discarded. The lookup walks every interface and asks Windows for the whole adapter table each time
+	// (about 80 ms per slot on this PC, every poll), so it runs only for the slots that need it.
+	specs, available := make([]uplink.Spec, len(slots)), make([]bool, len(slots))
+	var byAddress []Slot
+	var at []int
+	for i, slot := range slots {
+		specs[i] = slot.Spec
+		if slot.Identity == "" {
+			byAddress, at = append(byAddress, slot), append(at, i)
+		}
+	}
+	if len(byAddress) > 0 {
+		subSpecs, subAvailable := Plan(byAddress, lookup)
+		for k, i := range at {
+			specs[i], available[i] = subSpecs[k], subAvailable[k]
+		}
+	}
 	for i, slot := range slots {
 		if slot.Identity == "" {
 			continue

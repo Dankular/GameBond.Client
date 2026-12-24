@@ -249,10 +249,14 @@ func (l *Link) applyDHCPOverride(ov *dhcpOverride) error {
 // reservations, after the precedence above. Range and lease are empty/zero while nothing can be
 // derived yet (not provisioned and not configured).
 func (l *Link) EffectiveDHCP() (start, end string, lease int, reservations []StaticReservation) {
+	// The DHCP server's lock is held while it answers a request. Waiting for it with l.mu held stalled
+	// every packet path that takes l.mu (Deliver, Submit, the LAN handler) behind that request, so the
+	// server is read with l.mu released.
 	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.dhcp != nil {
-		if d := l.dhcp.Config().DHCP; d != nil {
+	server := l.dhcp
+	l.mu.Unlock()
+	if server != nil {
+		if d := server.Config().DHCP; d != nil {
 			start, end, lease = d.Start.String(), d.End.String(), d.LeaseSeconds
 			for _, r := range d.Reservations {
 				reservations = append(reservations, StaticReservation{MAC: macString(r.MAC), IP: r.IP.String(), Name: r.Name})
@@ -260,6 +264,8 @@ func (l *Link) EffectiveDHCP() (start, end string, lease int, reservations []Sta
 			return
 		}
 	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	if l.dhcpCfg == nil {
 		return
 	}

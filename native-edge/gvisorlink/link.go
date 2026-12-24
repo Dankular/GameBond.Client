@@ -540,6 +540,9 @@ func (l *Link) Close() {
 	l.cancel()
 	l.stack.Close()
 	l.done.Wait()
+	if l.dhcpCfg != nil {
+		l.dhcpCfg.leases.Flush() // leases are saved in the background: an orderly stop must not lose the last one
+	}
 }
 
 func (l *Link) pumpBond(ctx context.Context) {

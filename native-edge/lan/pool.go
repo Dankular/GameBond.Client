@@ -32,6 +32,12 @@ type PoolLeaseTable struct {
 	path        string
 	rows        map[string]PoolLease
 	WriteErrors uint64
+	// Saving is off the caller's path: Put runs inside the DHCP server's lock, and a synchronous atomic
+	// replace there made every reader of that lock wait for the disk. The newest snapshot is kept in
+	// pending and one writer goroutine drains it, so a burst of renewals costs one write.
+	pending []byte
+	writing bool
+	idle    *sync.Cond
 }
 
 func poolLeaseKey(network string, ip netip.Addr) string { return network + "|" + ip.String() }
@@ -41,6 +47,7 @@ func poolLeaseKey(network string, ip netip.Addr) string { return network + "|" +
 // dependency.
 func OpenPoolLeaseTable(path string) *PoolLeaseTable {
 	t := &PoolLeaseTable{path: path, rows: map[string]PoolLease{}}
+	t.idle = sync.NewCond(&t.mu)
 	if path == "" {
 		return t
 	}
@@ -189,13 +196,46 @@ func (t *PoolLeaseTable) saveLocked() {
 		t.WriteErrors++
 		return
 	}
-	if err := os.MkdirAll(filepath.Dir(t.path), 0o700); err != nil {
-		t.WriteErrors++
+	t.pending = data
+	if !t.writing {
+		t.writing = true
+		go t.writeLoop()
+	}
+}
+
+// writeLoop writes the newest pending snapshot until none is left. Failures only count: the in-memory
+// table stays authoritative.
+func (t *PoolLeaseTable) writeLoop() {
+	for {
+		t.mu.Lock()
+		data := t.pending
+		t.pending = nil
+		if data == nil {
+			t.writing = false
+			t.idle.Broadcast()
+			t.mu.Unlock()
+			return
+		}
+		t.mu.Unlock()
+		failed := os.MkdirAll(filepath.Dir(t.path), 0o700) != nil || atomicio.WriteFileAtomic(t.path, data, 0o600) != nil
+		if failed {
+			t.mu.Lock()
+			t.WriteErrors++
+			t.mu.Unlock()
+		}
+	}
+}
+
+// Flush returns once every save requested so far has been written (or has failed).
+func (t *PoolLeaseTable) Flush() {
+	if t == nil || t.idle == nil {
 		return
 	}
-	if err := atomicio.WriteFileAtomic(t.path, data, 0o600); err != nil {
-		t.WriteErrors++
+	t.mu.Lock()
+	for t.writing || t.pending != nil {
+		t.idle.Wait()
 	}
+	t.mu.Unlock()
 }
 
 type dhcpOffer struct {
