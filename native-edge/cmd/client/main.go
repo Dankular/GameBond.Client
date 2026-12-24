@@ -345,6 +345,8 @@ func session(parent context.Context, ready func(), logOut, relayOnly io.Writer) 
 	if err != nil {
 		return err
 	}
+	// LAN DNS must not queue behind rate-held bulk: at the default 100 ms bulk age it was dropped and devices lost resolution.
+	classifier.SetDNSPriority(true)
 	configuredPriorityHosts := make([]netip.Addr, 0, len(cfg.PriorityHosts))
 	for _, s := range cfg.PriorityHosts {
 		a, perr := netip.ParseAddr(strings.TrimSpace(s))
@@ -1031,7 +1033,7 @@ func statusDocument(cfg fileConfig, peer netip.AddrPort, created time.Time, s cl
 		paths = append(paths, map[string]any{"name": line["name"], "role": line["role"], "cap_up_mbps": line["cap_up_mbps"], "cap_down_mbps": line["cap_down_mbps"], "note": line["note"], "groups": line["groups"], "always_copy": line["always_copy"], "quality": line["quality"],
 			"public_ip": pub.IP, "public_ip_checked": pub.Checked, "public_ip_error": pub.Error, "local_addr": pub.LocalAddr, "slot": p.Local, "ready": p.Ready, "healthy": p.Healthy, "suspect": p.Suspect,
 			"rtt_ms": p.RTTMilliseconds, "rtt_jitter_ms": p.JitterMilliseconds, "wire_tx_bytes": p.WireTX, "wire_rx_bytes": p.WireRX,
-			"bfd": p.BFD, "frer": frerStatus(p), "policy_confirmed": p.PolicyConfirmed, "remote": p.Endpoint.String(), "mtu": mtuStatus(p, df)})
+			"bfd": p.BFD, "frer": frerStatus(p), "budget": budgetStatus(p), "policy_confirmed": p.PolicyConfirmed, "remote": p.Endpoint.String(), "mtu": mtuStatus(p, df)})
 	}
 	if s.Exit.Active.IsValid() {
 		peer = s.Exit.Active
@@ -1054,6 +1056,20 @@ func statusDocument(cfg fileConfig, peer netip.AddrPort, created time.Time, s cl
 
 // frerStatus is the 802.1CB / IEC 62439-3 view of a path: which path delivered first, how
 // far behind the second copy lands, what the peer says about its own paths.
+// budgetStatus is the line's send budget as the pacer sees it: the adaptive rate, the window and the pacing
+// debt the bulk queue waits on. It is what tells a rate-held bulk packet from a line that is just busy.
+func budgetStatus(p bond.PathSnapshot) map[string]any {
+	out := map[string]any{}
+	for _, k := range []string{"rate_mbps", "delivery_rate_mbps", "initial_rate_mbps", "max_rate_mbps", "window_bytes", "inflight_bytes",
+		"pending_packets", "pacing_debt_ms", "queue_delay_ms", "srtt_ms", "min_rtt_ms", "app_limited", "startup", "backoffs", "rate_increases",
+		"delay_backoffs", "timeout_backoffs", "settled_loss_ratio", "pacing_wait_ratio", "window_pressure_ratio"} {
+		if v, ok := p.Budget[k]; ok {
+			out[k] = v
+		}
+	}
+	return out
+}
+
 func frerStatus(p bond.PathSnapshot) map[string]any {
 	out := map[string]any{}
 	for _, k := range []string{"first_wins", "late_copies", "skew_ms", "skew_max_ms", "first_share", "latent_error", "supervision"} {
