@@ -26,5 +26,9 @@
     "C:\\XboxGames\\Call of Duty\\Content\\cod.exe",
     "C:\\XboxGames\\Call of Duty\\Content\\cod25\\cod25-cod.exe",
     "C:\\XboxGames\\Call of Duty\\Content\\sp26\\sp26-cod.exe"
-  ]
+  ],
+  "queues": {
+    "46": {"priority": true, "replicate": true, "max_age_ms": 20, "capacity": 128, "retransmissions": 0},
+    "0": {"priority": false, "replicate": false, "max_age_ms": 400, "capacity": 256, "retransmissions": 0}
+  }
 }
