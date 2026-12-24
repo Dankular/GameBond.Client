@@ -100,34 +100,80 @@ func (l *Link) serveDNS(ctx context.Context, ep tcpip.Endpoint, ready <-chan str
 	}
 }
 
-// forwardDNS asks the upstream resolvers in turn and returns the first answer, or a SERVFAIL for the
-// query when none answers, so a device fails fast instead of waiting out its own timeout.
+// dnsRetry is how long forwardDNS waits for an answer before it asks again, on the next resolver in turn.
+const dnsRetry = 200 * time.Millisecond
+
+// forwardDNS asks the upstream resolvers and returns the first valid answer, or a SERVFAIL for the query
+// when none answers within dnsTimeout, so a device fails fast instead of waiting out its own timeout.
+//
+// A single UDP datagram to one resolver is lost now and then (the line it rides drops or ages out a bulk
+// packet), and waiting a whole timeout before trying the next resolver turned each loss into a device
+// that could not resolve for seconds. The query is therefore sent at once and again every dnsRetry,
+// alternating the resolvers, and every socket stays open: whichever answer arrives first wins.
 func forwardDNS(ctx context.Context, query []byte, upstream []netip.Addr) []byte {
 	if len(upstream) == 0 {
 		upstream = defaultUpstreamDNS
 	}
-	for _, server := range upstream {
-		if ctx.Err() != nil {
-			return nil
+	ctx, cancel := context.WithTimeout(ctx, dnsTimeout)
+	defer cancel()
+	answers := make(chan []byte, 1)
+	var conns []net.Conn
+	defer func() {
+		for _, c := range conns {
+			c.Close()
 		}
-		conn, err := net.DialTimeout("udp", net.JoinHostPort(server.String(), dnsPort), dnsTimeout)
-		if err != nil {
-			continue
-		}
-		_ = conn.SetDeadline(time.Now().Add(dnsTimeout))
-		reply := make([]byte, 4096)
-		if _, err = conn.Write(query); err == nil {
-			var n int
-			if n, err = conn.Read(reply); err == nil && n >= 12 && reply[0] == query[0] && reply[1] == query[1] {
-				conn.Close()
-				return reply[:n]
+	}()
+	listen := func(c net.Conn) {
+		buf := make([]byte, 4096)
+		for {
+			n, err := c.Read(buf)
+			if err != nil {
+				return
+			}
+			if n >= 12 && buf[0] == query[0] && buf[1] == query[1] && buf[2]&0x80 != 0 {
+				select {
+				case answers <- append([]byte(nil), buf[:n]...):
+				default:
+				}
+				return
 			}
 		}
-		conn.Close()
 	}
-	fail := append([]byte(nil), query[:12]...)
-	fail[2], fail[3] = 0x81|query[2]&0x01, 0x82 // response, recursion available, SERVFAIL
-	return fail
+	send := func(server netip.Addr) {
+		var c net.Conn
+		for _, existing := range conns {
+			if existing.RemoteAddr().String() == net.JoinHostPort(server.String(), dnsPort) {
+				c = existing
+				break
+			}
+		}
+		if c == nil {
+			var err error
+			if c, err = net.DialTimeout("udp", net.JoinHostPort(server.String(), dnsPort), dnsRetry); err != nil {
+				return
+			}
+			conns = append(conns, c)
+			go listen(c)
+		}
+		_, _ = c.Write(query)
+	}
+	ticker := time.NewTicker(dnsRetry)
+	defer ticker.Stop()
+	for attempt := 0; ; attempt++ {
+		send(upstream[attempt%len(upstream)])
+		select {
+		case reply := <-answers:
+			return reply
+		case <-ctx.Done():
+			if ctx.Err() == context.DeadlineExceeded {
+				fail := append([]byte(nil), query[:12]...)
+				fail[2], fail[3] = 0x81|query[2]&0x01, 0x82 // response, recursion available, SERVFAIL
+				return fail
+			}
+			return nil
+		case <-ticker.C:
+		}
+	}
 }
 
 // dnsFrame reports whether frame is a DNS query, over IPv4 UDP, addressed to the client's own
