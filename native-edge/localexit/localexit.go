@@ -35,6 +35,10 @@ const (
 	tcpDialTimeout = 10 * time.Second
 	udpIdle        = 60 * time.Second
 	maxTCPInFlight = 1024
+	// maxUDPFlows bounds concurrent relayed UDP flows. Each costs three goroutines and two 64 KiB buffers for up to
+	// udpIdle, so an unbounded burst of new flows (a scan, a peer-to-peer swarm) starves the packet loop and the
+	// collector. A datagram for a flow beyond the limit is dropped, as the TCP forwarder's in-flight limit does.
+	maxUDPFlows = 1024
 )
 
 // Config wires the engine to the outside.
@@ -58,7 +62,7 @@ type Engine struct {
 	cancel context.CancelFunc
 	done   sync.WaitGroup
 
-	tcpOpened, tcpFailed, udpOpened, packetsIn, packetsOut atomic.Uint64
+	tcpOpened, tcpFailed, udpOpened, udpRefused, packetsIn, packetsOut atomic.Uint64
 	tcpLive, udpLive                                       atomic.Int64
 }
 
@@ -134,7 +138,7 @@ func (e *Engine) Close() {
 // Stats reports flow counters for the status document.
 func (e *Engine) Stats() map[string]any {
 	return map[string]any{"tcp_opened": e.tcpOpened.Load(), "tcp_failed": e.tcpFailed.Load(), "tcp_live": e.tcpLive.Load(),
-		"udp_opened": e.udpOpened.Load(), "udp_live": e.udpLive.Load(), "packets_in": e.packetsIn.Load(), "packets_out": e.packetsOut.Load(),
+		"udp_opened": e.udpOpened.Load(), "udp_refused": e.udpRefused.Load(), "udp_live": e.udpLive.Load(), "packets_in": e.packetsIn.Load(), "packets_out": e.packetsOut.Load(),
 		"reply_queue_drops": e.s.Stats().IP.OutgoingPacketErrors.Value()}
 }
 
@@ -170,15 +174,35 @@ func (e *Engine) acceptTCP(ctx context.Context, r *tcp.ForwarderRequest) {
 	}()
 }
 
+// reserveUDP claims one of the maxUDPFlows slots, or counts a refusal when none is free. The slot is released by
+// the flow's goroutine; udpLive therefore also counts flows still dialling.
+func (e *Engine) reserveUDP() bool {
+	for {
+		n := e.udpLive.Load()
+		if n >= maxUDPFlows {
+			e.udpRefused.Add(1)
+			return false
+		}
+		if e.udpLive.CompareAndSwap(n, n+1) {
+			return true
+		}
+	}
+}
+
 func (e *Engine) acceptUDP(ctx context.Context, r *udp.ForwarderRequest) {
 	dst := originalDst(r.ID())
+	if !e.reserveUDP() {
+		return
+	}
 	var wq waiter.Queue
 	ep, terr := r.CreateEndpoint(&wq)
 	if terr != nil {
+		e.udpLive.Add(-1)
 		return
 	}
 	local := gonet.NewUDPConn(&wq, ep)
 	go func() {
+		defer e.udpLive.Add(-1)
 		dctx, cancel := context.WithTimeout(ctx, tcpDialTimeout)
 		remote, err := e.cfg.Dial(dctx, "udp", dst)
 		cancel()
@@ -187,8 +211,6 @@ func (e *Engine) acceptUDP(ctx context.Context, r *udp.ForwarderRequest) {
 			return
 		}
 		e.udpOpened.Add(1)
-		e.udpLive.Add(1)
-		defer e.udpLive.Add(-1)
 		relayUDP(ctx, local, remote, dst, e.cfg.OnDatagram)
 	}()
 }
