@@ -122,6 +122,7 @@ func watchBeat(loop, deliver time.Time) time.Time {
 func startHangWatch(ctx context.Context, runtimeDir string, beat func() time.Time, logf func(string, ...any), recoverFn func() error, exit func(int)) {
 	det := &hangDetector{after: hangAfter}
 	go sampleStalls(ctx, runtimeDir, beat, logf)
+	go sampleCPUSpikes(ctx, runtimeDir, logf)
 	go func() {
 		tick := time.NewTicker(hangCheckEvery)
 		defer tick.Stop()

@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/pprof"
-	"sort"
 	"time"
 )
 
@@ -46,16 +45,7 @@ func writeStallDump(dir string, now, beat time.Time) (string, error) {
 }
 
 // pruneStallDumps removes all but the newest keep stall dumps.
-func pruneStallDumps(dir string, keep int) {
-	matches, _ := filepath.Glob(filepath.Join(dir, "stall-*.txt"))
-	if len(matches) <= keep {
-		return
-	}
-	sort.Strings(matches) // the name carries the time, so oldest sorts first
-	for _, m := range matches[:len(matches)-keep] {
-		os.Remove(m)
-	}
-}
+func pruneStallDumps(dir string, keep int) { pruneByPattern(dir, "stall-*.txt", keep) }
 
 func sampleStalls(ctx context.Context, dir string, beat func() time.Time, logf func(string, ...any)) {
 	tick := time.NewTicker(stallSampleEvery)
